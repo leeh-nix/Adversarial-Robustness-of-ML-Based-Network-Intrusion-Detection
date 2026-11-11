@@ -105,3 +105,75 @@ def test_experiment_yamls_load_with_names_matching_stems():
     assert len(files) == 21
     for f in files:
         assert load_config(f, root=root).name == f.stem
+
+
+def test_unknown_label_raises():
+    import numpy as np
+
+    from idsbase.training import _encode
+
+    df = pd.DataFrame({"y_multi": ["benign", "mystery"], "y_binary": [0, 1]})
+    with pytest.raises(ValueError, match="mystery"):
+        _encode(df, "multiclass")
+    assert list(_encode(df, "binary")) == [0, 1]
+    assert _encode(df.iloc[:1], "multiclass").dtype == np.int64
+
+
+def test_features_reach_model_as_float64(prepared_tmp, monkeypatch):
+    import numpy as np
+
+    from idsbase import training
+
+    p = prepared_tmp.processed("corrected")
+    df = pd.read_parquet(p)
+    f = [c for c in df.columns if c.startswith("f") and c[1:].isdigit()]
+    df[f] = df[f].astype("float32")
+    df.to_parquet(p, index=False)
+    seen = []
+    real = training.build_model
+
+    def spy(name):
+        m = real(name)
+        orig = m.fit
+
+        def fit(X_train, y_train, X_val, y_val, *a, **k):
+            seen.append((X_train.dtype, X_val.dtype))
+            return orig(X_train, y_train, X_val, y_val, *a, **k)
+
+        m.fit = fit
+        return m
+
+    monkeypatch.setattr(training, "build_model", spy)
+    run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
+    assert seen and all(d == (np.float64, np.float64) for d in seen)
+
+
+def test_failed_write_leaves_no_run_dir(prepared_tmp, monkeypatch):
+    c = cfg("corrected", "binary", "main", "xgb")
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(pd.DataFrame, "to_parquet", boom)
+        with pytest.raises(OSError):
+            run_experiment(c, 0, prepared_tmp)
+    assert not (prepared_tmp.runs / "corrected_binary_main_xgb__seed0").exists()
+    d = run_experiment(c, 0, prepared_tmp)  # no --overwrite needed
+    assert (d / "meta.json").is_file()
+    assert not list(prepared_tmp.runs.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("task", ["binary", "multiclass"])
+def test_saved_y_true_matches_processed_labels(prepared_tmp, task):
+    from idsbase.data.labels import CLASSES
+
+    d = run_experiment(cfg("original", task, "main", "rf"), 0, prepared_tmp)
+    labels = pd.read_parquet(prepared_tmp.processed("original")).set_index("row_id")
+    for name in ("val", "test"):
+        tp = pd.read_parquet(d / f"{name}_predictions.parquet")
+        if task == "binary":
+            expected = labels.loc[tp.row_id, "y_binary"].to_numpy()
+        else:
+            expected = labels.loc[tp.row_id, "y_multi"].map(CLASSES.index).to_numpy()
+        assert (tp.y_true.to_numpy() == expected).all()

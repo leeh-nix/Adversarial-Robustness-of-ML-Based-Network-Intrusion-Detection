@@ -69,18 +69,37 @@ def _git(*args: str) -> str | None:
 def _encode(df: pd.DataFrame, task: str) -> np.ndarray:
     if task == "binary":
         return df["y_binary"].to_numpy().astype(np.int64)
-    return df["y_multi"].map({c: i for i, c in enumerate(CLASSES)}).to_numpy().astype(np.int64)
+    codes = df["y_multi"].map({c: i for i, c in enumerate(CLASSES)})
+    if codes.isna().any():
+        unknown = sorted(df["y_multi"][codes.isna()].astype(str).unique())
+        raise ValueError(f"unknown y_multi labels not in CLASSES: {unknown}")
+    return codes.to_numpy().astype(np.int64)
 
 
-def _load_rows(paths: Paths, variant: str, features: list[str]) -> pd.DataFrame:
-    return pd.read_parquet(paths.processed(variant), columns=[*features, *LABEL_COLUMNS])
-
-
-def _select(df: pd.DataFrame, ids: np.ndarray) -> pd.DataFrame:
-    pos = pd.Index(df["row_id"]).get_indexer(ids)
-    if (pos < 0).any():
-        raise AssertionError("split contains row_ids missing from the processed parquet")
-    return df.iloc[pos]
+def _load_arrays(
+    paths: Paths, variant: str, features: list[str], ids: dict[str, np.ndarray], task: str
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Per split: (X float64, y, row_id, family). Frames are freed before returning."""
+    labels = pd.read_parquet(paths.processed(variant), columns=LABEL_COLUMNS)
+    index = pd.Index(labels["row_id"])
+    pos = {k: index.get_indexer(v) for k, v in ids.items()}
+    for k, p in pos.items():
+        if (p < 0).any():
+            raise AssertionError(f"{k} split contains row_ids missing from the processed parquet")
+    feats = pd.read_parquet(paths.processed(variant), columns=features)
+    arr = feats[features].to_numpy(dtype=np.float64)
+    del feats
+    out = {}
+    for k, p in pos.items():
+        part = labels.iloc[p]
+        out[k] = (
+            arr.take(p, axis=0),
+            _encode(part, task),
+            part["row_id"].to_numpy(),
+            part["family"].to_numpy(),
+        )
+    del arr, labels
+    return out
 
 
 def _pred_frame(row_ids: np.ndarray, y: np.ndarray, scores: np.ndarray, task: str) -> pd.DataFrame:
@@ -125,16 +144,17 @@ def run_experiment(
     assert_no_forbidden(features)
     split = load_split(paths.splits(cfg.dataset, cfg.split))
     assert_disjoint(split)
-    df = _load_rows(paths, cfg.dataset, features)
-    train, val, test = (_select(df, split[k]) for k in ("train", "val", "test"))
+    data = _load_arrays(paths, cfg.dataset, features, split, cfg.task)
     if cfg.split == "holdout_dos":
-        for name, part in (("train", train), ("val", val)):
-            n = int((part["family"] == "dos").sum())
+        for name in ("train", "val"):
+            n = int((data[name][3] == "dos").sum())
             assert n == 0, f"holdout_dos leak: {n} dos rows in {name}"
 
     n_classes = 2 if cfg.task == "binary" else len(CLASSES)
-    X_train, X_val, X_test = (p[features].to_numpy() for p in (train, val, test))
-    y_train, y_val, y_test = (_encode(p, cfg.task) for p in (train, val, test))
+    X_train, y_train, _, _ = data["train"]
+    X_val, y_val, val_ids, _ = data["val"]
+    X_test, y_test, test_ids, _ = data["test"]
+    del data
 
     candidates = cfg.grid if best_params is None else [best_params]
     grid_scores: dict[str, float] = {}
@@ -153,17 +173,16 @@ def run_experiment(
             best = (key, model, params, secs)
     _, model, chosen, secs = best
 
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-    model.save(out_dir / "model")
+    tmp_dir = out_dir.with_name(out_dir.name + ".tmp")
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True)
+    model.save(tmp_dir / "model")
 
-    val_pred = _pred_frame(val["row_id"].to_numpy(), y_val, model.predict_scores(X_val), cfg.task)
-    test_pred = _pred_frame(
-        test["row_id"].to_numpy(), y_test, model.predict_scores(X_test), cfg.task
-    )
-    val_pred.to_parquet(out_dir / "val_predictions.parquet", index=False)
-    test_pred.to_parquet(out_dir / "test_predictions.parquet", index=False)
+    val_pred = _pred_frame(val_ids, y_val, model.predict_scores(X_val), cfg.task)
+    test_pred = _pred_frame(test_ids, y_test, model.predict_scores(X_test), cfg.task)
+    val_pred.to_parquet(tmp_dir / "val_predictions.parquet", index=False)
+    test_pred.to_parquet(tmp_dir / "test_predictions.parquet", index=False)
 
     status = _git("status", "--porcelain")
     meta = {
@@ -184,8 +203,11 @@ def run_experiment(
         meta["log_cols"] = [f for f, b in zip(features, tr.log_cols) if b]
         meta["clipped_val"] = int(model.fitted_params["clipped_val"])
         meta["clipped_test"] = int(tr.clipped_last)  # set by the test predict_scores above
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    (out_dir / "config.yaml").write_text(yaml.safe_dump(asdict(cfg)), encoding="utf-8")
+    (tmp_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    (tmp_dir / "config.yaml").write_text(yaml.safe_dump(asdict(cfg)), encoding="utf-8")
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    tmp_dir.rename(out_dir)
     return out_dir
 
 
@@ -198,6 +220,7 @@ def predict_with_run(run_dir: Path, version: str, split_name: str, paths: Paths)
     assert_no_forbidden(features)
     model = type(build_model(cfg["model"])).load(run_dir / "model")
     ids = load_split(paths.splits(version, "main"))[split_name]
-    part = _select(_load_rows(paths, version, features), ids)
-    scores = model.predict_scores(part[features].to_numpy())
-    return _pred_frame(part["row_id"].to_numpy(), _encode(part, cfg["task"]), scores, cfg["task"])
+    X, y, row_ids, _ = _load_arrays(paths, version, features, {split_name: ids}, cfg["task"])[
+        split_name
+    ]
+    return _pred_frame(row_ids, y, model.predict_scores(X), cfg["task"])
