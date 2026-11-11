@@ -264,3 +264,58 @@ leaks the label directly.
 ### Encoding
 
 UTF-8 (reads with pandas defaults, no decode errors).
+
+## Prepare results (2026-11-12)
+
+All three variants were prepared from the raw CSVs with `scripts/prepare.py` (corrected
+was regenerated because label handling changed after its first prepare). Wall times are
+for prepare + both splits on the development laptop.
+
+Raw totals match the figures above exactly: original 2,830,743 rows (published ~2.83M),
+corrected 2,099,976 rows. No unexpected labels (all 15 classes present; every label
+mapped). Conflicting-duplicate rows dropped: 82,458 of 2,827,876 (2.9%) for original,
+2,678 of 2,087,992 (0.13%) for corrected and 2,678 of 2,099,971 (0.13%) for
+corrected_attempted_benign, all below the 5% alarm threshold.
+
+| Step (rows out) | original | corrected | corrected_attempted_benign |
+|---|---|---|---|
+| after load | 2,830,743 | 2,099,976 | 2,099,976 |
+| non_finite (NaN/inf) | 2,827,876 | 2,099,971 | 2,099,971 |
+| attempted | 2,827,876 (none) | 2,087,992 (11,979 dropped) | 2,099,971 (11,979 relabelled benign) |
+| conflicting_duplicates | 2,745,418 | 2,085,314 | 2,097,293 |
+| exact_duplicates (final) | 2,232,624 | 1,706,107 | 1,715,198 |
+| conflicting feature vectors | 270 | 14 | 14 |
+| features | 76 | 82 | 82 |
+| wall time | 114 s | 99 s | 92 s |
+
+Final class counts:
+
+| class | original | corrected | corrected_attempted_benign |
+|---|---|---|---|
+| benign | 1,896,402 | 1,423,814 | 1,432,905 |
+| dos_hulk | 172,712 | 158,468 | 158,468 |
+| ddos | 128,011 | 95,144 | 95,144 |
+| portscan | 1,850 | 7,695 | 7,695 |
+| dos_goldeneye | 10,286 | 7,567 | 7,567 |
+| ftp_patator | 5,931 | 3,972 | 3,972 |
+| dos_slowloris | 5,383 | 3,859 | 3,859 |
+| dos_slowhttptest | 5,228 | 1,740 | 1,740 |
+| ssh_patator | 3,219 | 2,961 | 2,961 |
+| web_bruteforce | 1,470 | 73 | 73 |
+| bot | 1,412 | 736 | 736 |
+| web_xss | 652 | 18 | 18 |
+| infiltration | 36 | 36 | 36 |
+| web_sqli | 21 | 13 | 13 |
+| heartbleed | 11 | 11 | 11 |
+
+Observations:
+- The feature count is 76 (original) vs 82 (corrected); the experiments use the 76 shared
+  features for every variant.
+- Exact-duplicate collapsing removes 18-20% of rows in every variant. It hits original
+  PortScan hardest (158,930 raw to 1,850 final: single-probe scan flows are identical
+  vectors) and original web attacks (Brute Force 1,507 to 1,470).
+- Corrected web attacks shrink to 73 / 18 / 13 rows (Brute Force / XSS / SQLi): most of the
+  original "web attack" rows were relabelled benign or Attempted by the authors. These
+  classes are too small for reliable per-class metrics; expect high variance there.
+- Splits (main train/val/test): original 1,562,836 / 334,894 / 334,894; corrected
+  1,194,274 / 255,916 / 255,917; corrected_attempted_benign 1,200,638 / 257,280 / 257,280.
