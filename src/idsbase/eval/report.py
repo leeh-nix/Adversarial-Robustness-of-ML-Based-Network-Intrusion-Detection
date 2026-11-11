@@ -161,6 +161,8 @@ def comparison_table(runs: pd.DataFrame) -> pd.DataFrame:
     rows = []
     main = runs[runs["split"] == "main"]
     for task, metric in (("binary", "pr_auc"), ("multiclass", "macro_f1")):
+        if metric not in main:  # no runs of this task in the run set
+            continue
         for model in MODELS:
             sub = main[(main["task"] == task) & (main["model"] == model)]
             orig = sub[sub["dataset"] == "original"].sort_values("seed")[metric].tolist()
@@ -189,6 +191,8 @@ def cross_eval_table(runs: pd.DataFrame) -> pd.DataFrame:
     rows = []
     main = runs[runs["split"] == "main"]
     for task, metric in (("binary", "pr_auc"), ("multiclass", "macro_f1")):
+        if metric not in main:  # no runs of this task in the run set
+            continue
         for model in MODELS:
             sub = main[(main["task"] == task) & (main["model"] == model)]
             orig = sub[sub["dataset"] == "original"]
@@ -299,12 +303,12 @@ def holdout_figure(runs: pd.DataFrame, out: Path) -> list[str]:
 
 # ---------------------------------------------------------------- report
 def _section(title: str, name: str, df: pd.DataFrame) -> str:
+    if df.empty:
+        return f"### {title}\n\n_no runs for {name}_\n"
     return f"### {title}\n\n{to_markdown(df)}\n[{name}.csv](tables/{name}.csv)\n"
 
 
-def build_report(
-    paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS, expected_names=None
-) -> None:
+def build_report(paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS, expected_names=None) -> None:
     """``expected_names``: experiment names that should have runs (default: every YAML)."""
     runs, dirs = _load_runs(paths, seeds, expected_names)
     paths.tables.mkdir(parents=True, exist_ok=True)

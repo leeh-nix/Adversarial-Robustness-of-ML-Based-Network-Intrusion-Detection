@@ -228,3 +228,34 @@ def test_undefined_threshold_gives_nan_and_one_warning(tmp_path):
     for k in ("precision_maxf1", "recall_maxf1", "f1_maxf1", "fpr_maxf1"):
         assert math.isnan(r[k])
     assert not math.isnan(r["f1_fpr001"])
+
+
+def _subset_paths(src: Paths, tmp_path: Path, pattern: str) -> Paths:
+    dst = Paths(tmp_path)
+    dst.runs.mkdir(parents=True)
+    for d in src.runs.glob(pattern):
+        shutil.copytree(d, dst.runs / d.name)
+    dst.processed("original").parent.mkdir(parents=True)
+    for f in src.processed("original").parent.glob("*_summary.json"):
+        shutil.copy(f, dst.processed("original").parent / f.name)
+    return dst
+
+
+@pytest.mark.parametrize(
+    "pattern,absent",
+    [
+        ("*_binary_main_*__seed*", ["multiclass_main", "holdout_dos"]),
+        ("*_multiclass_main_*__seed*", ["binary_main", "holdout_dos"]),
+        ("*_holdout_dos_*__seed*", ["binary_main", "multiclass_main", "comparison"]),
+        ("original_*__seed*", ["comparison"]),
+    ],
+)
+def test_report_on_partial_run_sets(prepared_tmp_with_runs, tmp_path, pattern, absent):
+    paths = _subset_paths(prepared_tmp_with_runs, tmp_path, pattern)
+    assert list(paths.runs.glob("*__seed*"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # missing-run warning is expected
+        build_report(paths)
+    rep = (paths.root / "results" / "REPORT.md").read_text(encoding="utf-8")
+    for name in absent:
+        assert f"no runs for {name}" in rep
