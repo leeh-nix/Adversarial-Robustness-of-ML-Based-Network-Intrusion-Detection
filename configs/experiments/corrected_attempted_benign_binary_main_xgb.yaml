@@ -1,0 +1,5 @@
+name: corrected_attempted_benign_binary_main_xgb
+dataset: corrected_attempted_benign
+task: binary
+split: main
+model: xgb

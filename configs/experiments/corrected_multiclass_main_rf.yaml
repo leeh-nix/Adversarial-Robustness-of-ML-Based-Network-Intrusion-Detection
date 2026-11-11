@@ -1,0 +1,5 @@
+name: corrected_multiclass_main_rf
+dataset: corrected
+task: multiclass
+split: main
+model: rf

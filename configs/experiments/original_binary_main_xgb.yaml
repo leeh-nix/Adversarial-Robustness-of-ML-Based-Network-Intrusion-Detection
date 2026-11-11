@@ -1,0 +1,5 @@
+name: original_binary_main_xgb
+dataset: original
+task: binary
+split: main
+model: xgb

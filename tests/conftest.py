@@ -1,4 +1,5 @@
 import shutil
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,3 +140,86 @@ def multi_data() -> SplitData:
         random_state=0,
     )
     return _split(X, y, drop_train_class=3)
+
+
+def _write_prepared(paths) -> None:
+    """Both versions' processed parquet + real splits + a fake raw dir with a manifest."""
+    from idsbase.data.manifest import write_manifest
+    from idsbase.data.splits import make_holdout_split, make_main_split, save_split
+
+    df = synthetic_processed(3000)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # heartbleed has 2 rows by design
+        main = make_main_split(df)
+    holdout = make_holdout_split(df, main)
+    for version in ("original", "corrected"):
+        pq = paths.processed(version)
+        pq.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(pq, index=False)
+        save_split(main, paths.splits(version, "main"))
+        save_split(holdout, paths.splits(version, "holdout_dos"))
+        raw = paths.raw(version)
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "x.csv").write_text(f"a,b\n1,{version}\n", encoding="utf-8")
+        write_manifest(raw)
+
+
+@pytest.fixture
+def prepared_tmp(tmp_path):
+    from idsbase.config import Paths
+
+    paths = Paths(tmp_path)
+    _write_prepared(paths)
+    return paths
+
+
+@pytest.fixture
+def prepared_tmp_with_dos_leak(tmp_path):
+    from idsbase.config import Paths
+    from idsbase.data.splits import load_split, save_split
+
+    paths = Paths(tmp_path)
+    _write_prepared(paths)
+    df = synthetic_processed(3000)
+    dos_id = int(df.loc[df["family"] == "dos", "row_id"].iloc[0])
+    d = paths.splits("original", "holdout_dos")
+    split = load_split(d)
+    split["train"] = np.unique(np.append(split["train"], dos_id))
+    split["val"] = split["val"][split["val"] != dos_id]
+    split["test"] = split["test"][split["test"] != dos_id]
+    save_split(split, d)
+    return paths
+
+
+_TINY_GRIDS = {
+    "xgb": [
+        {"n_estimators": 20, "max_depth": d, "learning_rate": 0.3, "early_stopping_rounds": 5}
+        for d in (2, 3)
+    ],
+    "rf": [{"n_estimators": 10, "min_samples_leaf": m, "max_features": "sqrt"} for m in (1, 5)],
+    "mlp": [
+        {
+            "hidden": [16],
+            "dropout": dr,
+            "lr": 1e-2,
+            "batch_size": 256,
+            "max_epochs": 3,
+            "patience": 2,
+        }
+        for dr in (0.0, 0.1)
+    ],
+}
+
+
+def cfg(dataset: str, task: str, split: str, model: str):
+    """ExperimentConfig with a tiny two-entry grid (import with ``from conftest import cfg``)."""
+    from idsbase.config import ExperimentConfig
+
+    return ExperimentConfig(
+        name=f"{dataset}_{task}_{split}_{model}",
+        dataset=dataset,
+        task=task,
+        split=split,
+        model=model,
+        grid=[dict(g) for g in _TINY_GRIDS[model]],
+    )

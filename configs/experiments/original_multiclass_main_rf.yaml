@@ -1,0 +1,5 @@
+name: original_multiclass_main_rf
+dataset: original
+task: multiclass
+split: main
+model: rf

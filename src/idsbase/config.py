@@ -9,7 +9,8 @@ from typing import Literal
 
 import yaml
 
-DATASETS = ("original", "corrected")
+# Keep in sync with idsbase.data.prepare.DATASET_VARIANTS (not imported: it imports this module).
+DATASETS = ("original", "corrected", "corrected_attempted_benign")
 TASKS = ("binary", "multiclass")
 SPLITS = ("main", "holdout_dos")
 MODELS = ("xgb", "rf", "mlp")
@@ -18,7 +19,7 @@ MODELS = ("xgb", "rf", "mlp")
 @dataclass(frozen=True)
 class ExperimentConfig:
     name: str
-    dataset: Literal["original", "corrected"]
+    dataset: Literal["original", "corrected", "corrected_attempted_benign"]
     task: Literal["binary", "multiclass"]
     split: Literal["main", "holdout_dos"]
     model: Literal["xgb", "rf", "mlp"]

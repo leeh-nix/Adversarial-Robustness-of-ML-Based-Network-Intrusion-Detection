@@ -1,0 +1,5 @@
+name: corrected_binary_main_mlp
+dataset: corrected
+task: binary
+split: main
+model: mlp
