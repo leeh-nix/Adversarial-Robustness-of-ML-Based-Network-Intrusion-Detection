@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -64,16 +65,19 @@ def _thresholds(val: pd.DataFrame) -> dict[str, float]:
 
 def _binary_block(val: pd.DataFrame, test: pd.DataFrame, holdout: bool) -> dict[str, float]:
     y, s = test["y_true"].to_numpy(), test["score"].to_numpy()
+    nan = float("nan")
     out = dict(ranking_metrics(y, s))
     for op, thr in _thresholds(val).items():
-        m = binary_metrics(y, s, thr)
+        defined = not np.isnan(thr)
+        m = binary_metrics(y, s, thr) if defined else {}
         for k in BINARY_METRICS:
-            out[f"{k}_{op}"] = m[k]
+            out[f"{k}_{op}"] = m.get(k, nan)
         if holdout:
-            suffix = "maxf1" if op == "maxf1" else "fpr"
             dos, ben = y == 1, y == 0
-            out[f"dos_recall_{suffix}"] = binary_metrics(y[dos], s[dos], thr)["recall"]
-            out[f"benign_fpr_{suffix}"] = binary_metrics(y[ben], s[ben], thr)["fpr"]
+            out[f"dos_recall_{op}"] = (
+                binary_metrics(y[dos], s[dos], thr)["recall"] if defined else nan
+            )
+            out[f"benign_fpr_{op}"] = binary_metrics(y[ben], s[ben], thr)["fpr"] if defined else nan
     return out
 
 
@@ -104,6 +108,15 @@ def evaluate_run(run_dir: Path) -> dict:
     }
     val = pd.read_parquet(run_dir / "val_predictions.parquet")
     test = pd.read_parquet(run_dir / "test_predictions.parquet")
+    if cfg["task"] == "binary":
+        undefined = [op for op, t in _thresholds(val).items() if np.isnan(t)]
+        if undefined:
+            warnings.warn(
+                f"{run_dir.name}: validation cannot define operating point(s) {undefined}; "
+                "dependent metrics are NaN",
+                UserWarning,
+                stacklevel=2,
+            )
     cross_path = run_dir / CROSS_FILE
     cross = pd.read_parquet(cross_path) if cross_path.is_file() else None
     if cfg["task"] == "binary":

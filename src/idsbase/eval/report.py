@@ -208,7 +208,7 @@ def cross_eval_table(runs: pd.DataFrame) -> pd.DataFrame:
 
 
 def holdout_table(runs: pd.DataFrame) -> pd.DataFrame:
-    cols = ["dos_recall_maxf1", "dos_recall_fpr", "benign_fpr_maxf1", "benign_fpr_fpr"]
+    cols = ["dos_recall_maxf1", "dos_recall_fpr001", "benign_fpr_maxf1", "benign_fpr_fpr001"]
     rows = []
     for (dataset, _, _, model), g in _groups(runs, task="binary", split="holdout_dos"):
         rows.append({"dataset": dataset, "model": model, **{c: fmt(g[c]) for c in cols}})
