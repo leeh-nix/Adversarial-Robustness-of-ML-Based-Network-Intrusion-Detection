@@ -46,12 +46,15 @@ def experiment_features(paths: Paths) -> list[str]:
     found = []
     for v in ("original", "corrected"):
         p = paths.processed(v)
-        if p.exists():
-            found.append(feature_columns(pd.DataFrame(columns=pq.read_schema(p).names)))
-    if not found:
-        raise FileNotFoundError("no processed parquet found; run scripts/prepare.py first")
-    feats = shared_features(found[0], found[-1])
-    assert feats, "no experiment features"
+        if not p.exists():
+            raise FileNotFoundError(
+                f"processed parquet for {v!r} not found ({p}); both the original and corrected "
+                "releases are needed to define the shared feature set; run scripts/prepare.py"
+            )
+        found.append(feature_columns(pd.DataFrame(columns=pq.read_schema(p).names)))
+    feats = shared_features(found[0], found[1])
+    if not feats:
+        raise AssertionError("no experiment features")
     assert_no_forbidden(feats)
     return feats
 

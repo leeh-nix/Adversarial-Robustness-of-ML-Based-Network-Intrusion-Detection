@@ -179,3 +179,12 @@ def test_saved_y_true_matches_processed_labels(prepared_tmp, task):
         else:
             expected = labels.loc[tp.row_id, "y_multi"].map(CLASSES.index).to_numpy()
         assert (tp.y_true.to_numpy() == expected).all()
+
+
+@pytest.mark.parametrize("missing", ["original", "corrected"])
+def test_experiment_features_requires_both_releases(prepared_tmp, missing):
+    prepared_tmp.processed(missing).unlink()
+    with pytest.raises(FileNotFoundError, match=missing):
+        experiment_features(prepared_tmp)
+    with pytest.raises(FileNotFoundError, match=missing):
+        run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
