@@ -1,0 +1,138 @@
+import shutil
+import warnings
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+from conftest import _write_prepared, cfg
+
+from idsbase.config import Paths
+from idsbase.data.labels import CLASSES
+from idsbase.data.report import PrepareSummary, StepLog
+from idsbase.eval.aggregate import compare, evaluate_run, mean_std
+from idsbase.eval.report import build_report
+from idsbase.training import chosen_params_for, predict_with_run, run_experiment
+
+EXPERIMENTS = Path(__file__).resolve().parents[1] / "configs" / "experiments"
+
+
+def test_mean_std():
+    m, s = mean_std([1.0, 2.0, 3.0])
+    assert m == pytest.approx(2.0) and s == pytest.approx(1.0)
+    assert mean_std([0.5]) == (0.5, 0.0)
+
+
+def test_compare_within_noise():
+    assert compare([0.90, 0.92, 0.91], [0.905, 0.915, 0.92])["verdict"] == "within noise"
+
+
+def test_compare_lower():
+    r = compare([0.99, 0.99, 0.99], [0.95, 0.95, 0.95])
+    assert r["verdict"] == "lower on corrected" and r["delta"] == pytest.approx(-0.04)
+
+
+def test_compare_higher():
+    assert compare([0.5, 0.5], [0.9, 0.9])["verdict"] == "higher on corrected"
+
+
+@pytest.fixture(scope="module")
+def prepared_tmp_with_runs(tmp_path_factory):
+    paths = Paths(tmp_path_factory.mktemp("report"))
+    _write_prepared(paths)
+    shutil.copy(paths.processed("corrected"), paths.processed("corrected_attempted_benign"))
+    shutil.copytree(
+        paths.splits("corrected", "main"), paths.splits("corrected_attempted_benign", "main")
+    )
+    for v, mode in (
+        ("original", "drop"),
+        ("corrected", "drop"),
+        ("corrected_attempted_benign", "benign"),
+    ):
+        df = pd.read_parquet(paths.processed(v))
+        PrepareSummary(
+            version=v,
+            rows_raw=len(df) + 10,
+            steps=[StepLog("clean", len(df) + 10, len(df), "synthetic")],
+            attempted_dropped=5,
+            conflicting_vectors=1,
+            class_counts={str(k): int(n) for k, n in df["y_multi"].value_counts().items()},
+            features=[c for c in df.columns if c.startswith("f")],
+            manifest_hash="x",
+            attempted_mode=mode,
+        ).to_json(paths.processed(v).parent / f"{v}_summary.json")
+    for yml in sorted(EXPERIMENTS.glob("*.yaml")):
+        raw = yaml.safe_load(yml.read_text(encoding="utf-8"))
+        c = cfg(raw["dataset"], raw["task"], raw["split"], raw["model"])
+        run_experiment(c, 0, paths)
+        run_experiment(c, 1, paths, best_params=chosen_params_for(c, paths))
+    for d in sorted(paths.runs.glob("original_*_main_*__seed*")):
+        predict_with_run(d, "corrected", "test", paths).to_parquet(
+            d / "cross_corrected_test_predictions.parquet", index=False
+        )
+    return paths
+
+
+def any_holdout_run(paths: Paths) -> Path:
+    return min(paths.runs.glob("corrected_binary_holdout_dos_*__seed0"))
+
+
+def test_holdout_metrics_use_dos_rows_only(prepared_tmp_with_runs):
+    r = evaluate_run(any_holdout_run(prepared_tmp_with_runs))
+    assert {"dos_recall_maxf1", "dos_recall_fpr", "benign_fpr_maxf1", "benign_fpr_fpr"} <= r.keys()
+    assert 0.0 <= r["dos_recall_maxf1"] <= 1.0
+
+
+def test_evaluate_run_binary_and_cross(prepared_tmp_with_runs):
+    r = evaluate_run(prepared_tmp_with_runs.runs / "original_binary_main_xgb__seed0")
+    assert {"pr_auc", "roc_auc", "f1_maxf1", "fpr_fpr001", "cross_pr_auc"} <= r.keys()
+    assert r["dataset"] == "original" and r["seed"] == 0
+
+
+def test_evaluate_run_multiclass(prepared_tmp_with_runs):
+    r = evaluate_run(prepared_tmp_with_runs.runs / "original_multiclass_main_rf__seed0")
+    assert {"macro_f1", "weighted_f1", "cross_macro_f1"} <= r.keys()
+
+
+def test_report_end_to_end(prepared_tmp_with_runs):
+    paths = prepared_tmp_with_runs
+    with pytest.warns(UserWarning, match="missing") as rec:
+        build_report(paths)
+    assert len([w for w in rec if "missing" in str(w.message)]) == 1
+    assert "seed2" in str(rec[0].message) or "2" in str(rec[0].message)
+    t = paths.tables
+    for name in [
+        "prepare_summary",
+        "binary_main",
+        "multiclass_main",
+        "comparison",
+        "cross_eval",
+        "holdout_dos",
+        "per_class_original_xgb",
+    ]:
+        assert (t / f"{name}.md").exists() and (t / f"{name}.csv").exists()
+    assert "±" in (t / "binary_main.md").read_text(encoding="utf-8")
+    bm = pd.read_csv(t / "binary_main.csv")
+    assert len(bm) == 9  # 3 datasets x 3 models
+    assert {"pr_auc", "roc_auc", "f1_maxf1", "fpr_fpr001"} <= set(bm.columns)
+    comp = pd.read_csv(t / "comparison.csv")
+    assert set(comp["corrected_variant"]) == {"corrected", "corrected_attempted_benign"}
+    assert len(comp) == 3 * 2 + 3  # multiclass x3 + binary x3 x 2 variants -> 9
+    assert comp["verdict"].isin(["within noise", "higher on corrected", "lower on corrected"]).all()
+    pc = pd.read_csv(t / "per_class_original_xgb.csv")
+    assert list(pc["class"]) == list(CLASSES)
+    assert pc.loc[pc["class"] == "heartbleed", "unreliable"].item()
+    f = paths.figures
+    assert (f / "pr_xgb.png").exists()
+    assert (f / "confusion_original_rf.png").exists()
+    assert (f / "holdout_dos.png").exists()
+    rep = (paths.root / "results" / "REPORT.md").read_text(encoding="utf-8")
+    assert "tables/binary_main.csv" in rep and "figures/holdout_dos.png" in rep
+    assert "0.001" in rep and "42" in rep
+
+
+def test_complete_runs_build_without_warning(prepared_tmp_with_runs, tmp_path):
+    # Only seeds 0 and 1 exist, so a report restricted to them must not warn.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build_report(prepared_tmp_with_runs, seeds=(0, 1))
