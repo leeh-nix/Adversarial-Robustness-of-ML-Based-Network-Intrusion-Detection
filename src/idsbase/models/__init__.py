@@ -1,4 +1,4 @@
-"""Model implementations. Task 9 registers "mlp" in build_model."""
+"""Model implementations. Models are imported lazily (torch only loads for "mlp")."""
 
 from __future__ import annotations
 
@@ -17,5 +17,7 @@ def build_model(name: Literal["xgb", "rf", "mlp"]) -> Model:
 
         return RFModel()
     if name == "mlp":
-        raise NotImplementedError("mlp is added in Task 9")
+        from idsbase.models.mlp import MLPModel
+
+        return MLPModel()
     raise ValueError(f"unknown model: {name!r}")

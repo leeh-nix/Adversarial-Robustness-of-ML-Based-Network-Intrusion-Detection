@@ -55,8 +55,6 @@ def test_balanced_weights():
     assert sw == pytest.approx([2 / 3] * 3 + [2.0])
 
 
-def test_build_model_unknown_and_mlp():
+def test_build_model_unknown():
     with pytest.raises(ValueError):
         build_model("nope")
-    with pytest.raises(NotImplementedError):
-        build_model("mlp")
