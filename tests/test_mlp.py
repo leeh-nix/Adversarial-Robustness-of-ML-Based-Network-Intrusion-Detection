@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import torch
 from sklearn.metrics import roc_auc_score
 
@@ -63,3 +64,64 @@ def test_mlp_save_load_same_scores(binary_data, multi_data, tmp_path):
         m2 = type(m).load(tmp_path / sub)
         assert np.allclose(m.predict_scores(data.X_test), m2.predict_scores(data.X_test))
         assert m2.fitted_params == m.fitted_params
+
+
+def test_early_stopping_and_best_weights_restored(binary_data):
+    params = {**SMALL_MLP, "lr": 10.0, "patience": 1, "max_epochs": 30}
+    m = build_model("mlp")
+    m.fit(*binary_data.train_val, params=params, n_classes=2, seed=0)
+    assert m.fitted_params["epochs_trained"] < params["max_epochs"]
+    # recompute validation loss of the restored network with the training criterion
+    y_tr = binary_data.y_train
+    pos_weight = torch.tensor([(y_tr == 0).sum() / (y_tr == 1).sum()], dtype=torch.float32)
+    crit = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    m.network.eval()
+    with torch.no_grad():
+        logits = m.network(torch.from_numpy(m.transform(binary_data.X_val))).squeeze(1)
+        loss = float(crit(logits, torch.from_numpy(binary_data.y_val.astype(np.float32))))
+    assert loss == pytest.approx(m.fitted_params["best_val_loss"], rel=1e-4)
+
+
+def test_binary_without_positives_or_negatives_raises(binary_data):
+    for cls in (0, 1):
+        keep = binary_data.y_train == cls
+        m = build_model("mlp")
+        with pytest.raises(ValueError, match="both classes"):
+            m.fit(
+                binary_data.X_train[keep],
+                binary_data.y_train[keep],
+                binary_data.X_val,
+                binary_data.y_val,
+                params=SMALL_MLP,
+                n_classes=2,
+                seed=0,
+            )
+
+
+def test_multiclass_val_without_train_classes_raises(multi_data):
+    d = multi_data
+    m = build_model("mlp")
+    keep = d.y_val == 3  # class 3 is absent from train
+    with pytest.raises(ValueError, match="validation"):
+        m.fit(d.X_train, d.y_train, d.X_val[keep], d.y_val[keep], SMALL_MLP, 5, 0)
+
+
+def test_non_finite_val_loss_raises(binary_data):
+    X_val = binary_data.X_val.copy()
+    X_val[0, 0] = np.nan
+    m = build_model("mlp")
+    with pytest.raises(RuntimeError, match="non-finite at epoch 1"):
+        m.fit(
+            binary_data.X_train,
+            binary_data.y_train,
+            X_val,
+            binary_data.y_val,
+            params=SMALL_MLP,
+            n_classes=2,
+            seed=0,
+        )
+
+
+def test_clipped_val_recorded(binary_data):
+    m = fit_mlp(binary_data, seed=0)
+    assert isinstance(m.fitted_params["clipped_val"], int)

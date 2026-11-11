@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
 
 from idsbase.models.preprocess import LogStandardiser
 from idsbase.models.weights import balanced_class_weights
@@ -60,6 +59,7 @@ class MLPModel:
         self.transformer = LogStandardiser().fit(X_train)  # train rows only
         Xt = torch.from_numpy(self.transform(X_train))
         Xv = torch.from_numpy(self.transform(X_val))
+        clipped_val = self.transformer.clipped_last
         self.n_features = int(Xt.shape[1])
 
         self.network = build_network(
@@ -67,6 +67,8 @@ class MLPModel:
         )
         if binary:
             n_pos = float((y_train == 1).sum())
+            if n_pos == 0 or n_pos == len(y_train):
+                raise ValueError("binary MLP needs both classes present in y_train")
             pos_weight = torch.tensor([(len(y_train) - n_pos) / n_pos], dtype=torch.float32)
             yt = torch.from_numpy(y_train.astype(np.float32))
             yv = torch.from_numpy(y_val.astype(np.float32))
@@ -81,18 +83,19 @@ class MLPModel:
             train_crit = nn.CrossEntropyLoss(weight=weight)
             val_crit = nn.CrossEntropyLoss(weight=weight, reduction="sum")
             val_denominator = float(w[y_val.astype(np.int64)].sum())
+            if val_denominator <= 0:
+                raise ValueError(
+                    "no validation row belongs to a class present in y_train; "
+                    "validation loss is undefined"
+                )
 
         def logits_of(x: torch.Tensor) -> torch.Tensor:
             out = self.network(x)
             return out.squeeze(1) if binary else out
 
-        loader = DataLoader(
-            TensorDataset(Xt, yt),
-            batch_size=int(params["batch_size"]),
-            shuffle=True,
-            generator=torch.Generator().manual_seed(seed),
-            num_workers=0,
-        )
+        gen = torch.Generator().manual_seed(seed)
+        bs = int(params["batch_size"])
+        n = len(Xt)
         opt = torch.optim.Adam(self.network.parameters(), lr=params["lr"])
 
         best_loss = float("inf")
@@ -102,7 +105,10 @@ class MLPModel:
         for _ in range(int(params["max_epochs"])):
             epochs += 1
             self.network.train()
-            for xb, yb in loader:
+            perm = torch.randperm(n, generator=gen)
+            for i in range(0, n, bs):
+                idx = perm[i : i + bs]
+                xb, yb = Xt[idx], yt[idx]
                 opt.zero_grad()
                 train_crit(logits_of(xb), yb).backward()
                 opt.step()
@@ -114,6 +120,8 @@ class MLPModel:
                     sl = slice(i, i + PREDICT_BATCH)
                     total += float(val_crit(logits_of(Xv[sl]), yv[sl]))
             val_loss = total / val_denominator
+            if not np.isfinite(val_loss):
+                raise RuntimeError(f"MLP validation loss became non-finite at epoch {epochs}")
             if val_loss < best_loss:
                 best_loss = val_loss
                 best_state = copy.deepcopy(self.network.state_dict())
@@ -129,6 +137,7 @@ class MLPModel:
             **self.params,
             "epochs_trained": epochs,
             "best_val_loss": best_loss,
+            "clipped_val": int(clipped_val),
         }
 
     def predict_scores(self, X) -> np.ndarray:
