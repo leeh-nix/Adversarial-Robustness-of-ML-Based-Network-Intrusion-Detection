@@ -271,10 +271,15 @@ All three variants were prepared from the raw CSVs with `scripts/prepare.py` (co
 was regenerated because label handling changed after its first prepare). Wall times are
 for prepare + both splits on the development laptop.
 
+Duplicates are now detected in the shared 76-feature model space for every variant
+(the six corrected-only columns and dst_port are ignored when comparing rows), so
+corrected rows that differ only in those columns are collapsed; the parquet still
+stores all feature columns.
+
 Raw totals match the figures above exactly: original 2,830,743 rows (published ~2.83M),
 corrected 2,099,976 rows. No unexpected labels (all 15 classes present; every label
 mapped). Conflicting-duplicate rows dropped: 82,458 of 2,827,876 (2.9%) for original,
-2,678 of 2,087,992 (0.13%) for corrected and 2,678 of 2,099,971 (0.13%) for
+2,731 of 2,087,992 (0.13%) for corrected and 2,731 of 2,099,971 (0.13%) for
 corrected_attempted_benign, all below the 5% alarm threshold.
 
 | Step (rows out) | original | corrected | corrected_attempted_benign |
@@ -282,24 +287,24 @@ corrected_attempted_benign, all below the 5% alarm threshold.
 | after load | 2,830,743 | 2,099,976 | 2,099,976 |
 | non_finite (NaN/inf) | 2,827,876 | 2,099,971 | 2,099,971 |
 | attempted | 2,827,876 (none) | 2,087,992 (11,979 dropped) | 2,099,971 (11,979 relabelled benign) |
-| conflicting_duplicates | 2,745,418 | 2,085,314 | 2,097,293 |
-| exact_duplicates (final) | 2,232,624 | 1,706,107 | 1,715,198 |
-| conflicting feature vectors | 270 | 14 | 14 |
+| conflicting_duplicates | 2,745,418 | 2,085,261 | 2,097,240 |
+| exact_duplicates (final) | 2,232,624 | 1,705,006 | 1,714,083 |
+| conflicting feature vectors | 270 | 15 | 15 |
 | features | 76 | 82 | 82 |
-| wall time | 114 s | 99 s | 92 s |
+| wall time | 100 s | 85 s | 82 s |
 
 Final class counts:
 
 | class | original | corrected | corrected_attempted_benign |
 |---|---|---|---|
-| benign | 1,896,402 | 1,423,814 | 1,432,905 |
+| benign | 1,896,402 | 1,423,130 | 1,432,207 |
 | dos_hulk | 172,712 | 158,468 | 158,468 |
 | ddos | 128,011 | 95,144 | 95,144 |
-| portscan | 1,850 | 7,695 | 7,695 |
+| portscan | 1,850 | 7,694 | 7,694 |
 | dos_goldeneye | 10,286 | 7,567 | 7,567 |
 | ftp_patator | 5,931 | 3,972 | 3,972 |
-| dos_slowloris | 5,383 | 3,859 | 3,859 |
-| dos_slowhttptest | 5,228 | 1,740 | 1,740 |
+| dos_slowloris | 5,383 | 3,454 | 3,454 |
+| dos_slowhttptest | 5,228 | 1,729 | 1,729 |
 | ssh_patator | 3,219 | 2,961 | 2,961 |
 | web_bruteforce | 1,470 | 73 | 73 |
 | bot | 1,412 | 736 | 736 |
@@ -318,4 +323,4 @@ Observations:
   original "web attack" rows were relabelled benign or Attempted by the authors. These
   classes are too small for reliable per-class metrics; expect high variance there.
 - Splits (main train/val/test): original 1,562,836 / 334,894 / 334,894; corrected
-  1,194,274 / 255,916 / 255,917; corrected_attempted_benign 1,200,638 / 257,280 / 257,280.
+  1,193,504 / 255,751 / 255,751; corrected_attempted_benign 1,199,857 / 257,113 / 257,113.
