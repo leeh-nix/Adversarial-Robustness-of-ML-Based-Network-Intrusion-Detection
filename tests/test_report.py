@@ -140,6 +140,10 @@ def test_report_end_to_end(prepared_tmp_with_runs):
     rep = (paths.root / "results" / "REPORT.md").read_text(encoding="utf-8")
     assert "tables/binary_main.csv" in rep and "figures/holdout_dos.png" in rep
     assert "0.001" in rep and "42" in rep
+    assert re.search(r"^## Caveats$", rep, re.M)
+    assert rep.index("## How these results") < rep.index("## Caveats") < rep.index("## Tables")
+    for phrase in ("re-extraction", "portscan", "unreliable", "prevalence", "subsampling"):
+        assert phrase in rep.split("## Caveats")[1].split("## Tables")[0]
 
 
 def test_complete_runs_build_without_warning(prepared_tmp_with_runs, tmp_path):

@@ -360,6 +360,31 @@ def build_report(paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS, expected_
             "using thresholds from the original run's own validation predictions."
         ),
         "",
+        "## Caveats",
+        "",
+        (
+            "- Cross-evaluation scores the corrected re-extraction of the same captured traffic, "
+            "so it measures label/extraction shift, not generalisation to new traffic."
+        ),
+        (
+            "- The `portscan` class differs between versions in size and composition: the "
+            "original collapses to about 1.9k distinct flows after deduplication, and the "
+            "corrected release merges `Infiltration - Portscan` into portscan. Per-class "
+            "numbers are not comparable to published results."
+        ),
+        (
+            "- Macro-F1 is sensitive to classes flagged `unreliable` (fewer than 30 test rows); "
+            "compare it with care."
+        ),
+        (
+            "- Attack prevalence differs between versions, which shifts the PR-AUC baseline "
+            "(the score of a random classifier)."
+        ),
+        (
+            "- XGBoost seed variance comes from row and column subsampling (0.8); "
+            "the other models vary through their own seeded randomness."
+        ),
+        "",
         "## Tables",
         "",
     ]
