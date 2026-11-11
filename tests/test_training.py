@@ -188,3 +188,80 @@ def test_experiment_features_requires_both_releases(prepared_tmp, missing):
         experiment_features(prepared_tmp)
     with pytest.raises(FileNotFoundError, match=missing):
         run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
+
+
+def test_split_seed_other_than_42_is_rejected(prepared_tmp):
+    import dataclasses
+
+    c = dataclasses.replace(cfg("corrected", "binary", "main", "xgb"), split_seed=7)
+    with pytest.raises(ValueError, match="split_seed"):
+        run_experiment(c, 0, prepared_tmp)
+
+
+def test_no_bare_asserts_in_package():
+    import ast
+    from pathlib import Path
+
+    import idsbase
+
+    bad = []
+    for f in Path(idsbase.__file__).parent.rglob("*.py"):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        bad += [f"{f.name}:{n.lineno}" for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+    assert not bad  # bare asserts vanish under python -O
+
+
+def test_holdout_leak_raises_assertion_error_explicitly(prepared_tmp_with_dos_leak):
+    with pytest.raises(AssertionError, match="holdout_dos leak"):
+        run_experiment(cfg("original", "binary", "holdout_dos", "xgb"), 0, prepared_tmp_with_dos_leak)
+
+
+def _rename_failing(monkeypatch, n_failures):
+    from pathlib import Path
+
+    from idsbase import training
+
+    calls = []
+    real = Path.rename
+
+    def flaky(self, target):
+        calls.append(1)
+        if len(calls) <= n_failures:
+            raise PermissionError("handle open")
+        return real(self, target)
+
+    sleeps = []
+    monkeypatch.setattr(Path, "rename", flaky)
+    monkeypatch.setattr(training.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+def test_final_rename_retries_on_permission_error(prepared_tmp, monkeypatch):
+    calls, sleeps = _rename_failing(monkeypatch, 5)
+    d = run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
+    assert (d / "meta.json").is_file() and len(calls) == 6 and sleeps == [1] * 5
+
+
+def test_final_rename_gives_up_after_retries(prepared_tmp, monkeypatch):
+    calls, _ = _rename_failing(monkeypatch, 99)
+    with pytest.raises(PermissionError):
+        run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
+    assert len(calls) == 6
+
+
+def test_meta_records_provenance(prepared_tmp):
+    import hashlib
+
+    import torch
+
+    d = run_experiment(cfg("corrected", "binary", "main", "xgb"), 0, prepared_tmp)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    pq = prepared_tmp.processed("corrected")
+    assert meta["processed_sha256"] == hashlib.sha256(pq.read_bytes()).hexdigest()
+    sdir = prepared_tmp.splits("corrected", "main")
+    assert set(meta["split_sha256"]) == {"train", "val", "test"}
+    for name, h in meta["split_sha256"].items():
+        assert h == hashlib.sha256((sdir / f"{name}.ids").read_bytes()).hexdigest()
+    assert meta["torch_threads"] == torch.get_num_threads()
+    assert set(meta["versions"]) == {"numpy", "pandas", "scikit-learn", "xgboost", "torch"}
+    assert all(isinstance(v, str) and v for v in meta["versions"].values())

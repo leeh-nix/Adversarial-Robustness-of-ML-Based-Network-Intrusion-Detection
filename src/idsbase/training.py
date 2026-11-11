@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
 import time
 from dataclasses import asdict
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+import torch
 import yaml
 
 from idsbase.config import ExperimentConfig, Paths
@@ -29,6 +32,24 @@ from idsbase.eval.metrics import multiclass_metrics, ranking_metrics
 from idsbase.models import build_model
 
 LABEL_COLUMNS = ["row_id", "y_multi", "y_binary", "family"]
+SPLIT_SEED = 42  # scripts/prepare.py builds every split with this seed
+RENAME_RETRIES = 5
+PACKAGES = ("numpy", "pandas", "scikit-learn", "xgboost", "torch")
+_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file (memoised per path/size/mtime: runs share one parquet)."""
+    path = Path(path)
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _SHA_CACHE:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        _SHA_CACHE[key] = h.hexdigest()
+    return _SHA_CACHE[key]
 
 
 def run_id(cfg: ExperimentConfig, seed: int) -> str:
@@ -139,6 +160,11 @@ def run_experiment(
     overwrite: bool = False,
     best_params: dict | None = None,
 ) -> Path:
+    if cfg.split_seed != SPLIT_SEED:
+        raise ValueError(
+            f"split_seed {cfg.split_seed} not supported: splits are built with seed "
+            f"{SPLIT_SEED} by scripts/prepare.py, so meta would misreport it"
+        )
     out_dir = paths.runs / run_id(cfg, seed)
     if out_dir.exists() and not overwrite:
         raise FileExistsError(f"run exists: {out_dir} (use overwrite)")
@@ -151,7 +177,8 @@ def run_experiment(
     if cfg.split == "holdout_dos":
         for name in ("train", "val"):
             n = int((data[name][3] == "dos").sum())
-            assert n == 0, f"holdout_dos leak: {n} dos rows in {name}"
+            if n != 0:
+                raise AssertionError(f"holdout_dos leak: {n} dos rows in {name}")
 
     n_classes = 2 if cfg.task == "binary" else len(CLASSES)
     X_train, y_train, _, _ = data["train"]
@@ -193,6 +220,12 @@ def run_experiment(
         "git_dirty": None if status is None else bool(status),
         "seed": seed,
         "split_seed": cfg.split_seed,
+        "processed_sha256": file_sha256(paths.processed(cfg.dataset)),
+        "split_sha256": {
+            n: file_sha256(paths.splits(cfg.dataset, cfg.split) / f"{n}.ids") for n in split
+        },
+        "torch_threads": torch.get_num_threads(),
+        "versions": {p: metadata.version(p) for p in PACKAGES},
         "manifest_hash": manifest_hash(paths.raw(DATASET_VARIANTS[cfg.dataset][0])),
         "features": features,
         "chosen_params": chosen,
@@ -208,7 +241,14 @@ def run_experiment(
     (tmp_dir / "config.yaml").write_text(yaml.safe_dump(asdict(cfg)), encoding="utf-8")
     if out_dir.exists():
         shutil.rmtree(out_dir)
-    tmp_dir.rename(out_dir)
+    for attempt in range(RENAME_RETRIES + 1):
+        try:
+            tmp_dir.rename(out_dir)
+            break
+        except PermissionError:  # Windows: transient file handles (antivirus, indexer)
+            if attempt == RENAME_RETRIES:
+                raise
+            time.sleep(1)
     return out_dir
 
 
