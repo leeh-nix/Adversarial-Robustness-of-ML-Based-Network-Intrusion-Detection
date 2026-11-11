@@ -21,3 +21,17 @@ def corrected_raw_dir(tmp_path: Path) -> Path:
     d.mkdir()
     shutil.copy(FIXTURES / "corrected_mini.csv", d / "monday.csv")
     return d
+
+
+@pytest.fixture
+def original_df(original_raw_dir: Path):
+    from idsbase.data.schema import load_raw, normalise_columns
+
+    return normalise_columns(load_raw(original_raw_dir, "original"), "original")
+
+
+@pytest.fixture
+def corrected_df(corrected_raw_dir: Path):
+    from idsbase.data.schema import load_raw, normalise_columns
+
+    return normalise_columns(load_raw(corrected_raw_dir, "corrected"), "corrected")
