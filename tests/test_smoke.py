@@ -76,9 +76,6 @@ def test_resume_skips_existing_seed0_and_reuses_params(prepared_tmp, capsys, mon
         return dataclasses.replace(tiny_cfg(c.dataset, c.task, c.split, c.model), name=c.name)
 
     monkeypatch.setattr(run_all, "load_config", tiny)
-    monkeypatch.setattr(
-        run_all, "build_report", lambda *a, **k: None
-    )  # partial runs: not under test
     code = run_all.main(["--only", name], root=prepared_tmp.root)
     cap = capsys.readouterr()
     out = cap.out
@@ -107,12 +104,12 @@ def test_failure_in_one_config_does_not_stop_others(prepared_tmp, capsys, monkey
         return dataclasses.replace(tiny_cfg(c.dataset, c.task, c.split, c.model), name=c.name)
 
     monkeypatch.setattr(run_all, "load_config", tiny)
-    monkeypatch.setattr(
-        run_all, "build_report", lambda *a, **k: None
-    )  # partial runs: not under test
     code = run_all.main(["--only", "original_binary_main_*"], root=prepared_tmp.root)
     captured = capsys.readouterr()
     assert code == 1
-    assert "original_binary_main_xgb__seed0: boom" in captured.err
+    failures = captured.err.split("failure(s):", 1)[1]
+    assert "original_binary_main_xgb__seed0: boom" in failures
+    assert "report:" not in failures
+    assert "cross_eval:" not in failures
     for ok in ("rf", "mlp"):
         assert (prepared_tmp.runs / f"original_binary_main_{ok}__seed0" / "meta.json").is_file()

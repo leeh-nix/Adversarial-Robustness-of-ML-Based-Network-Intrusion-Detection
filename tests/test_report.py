@@ -259,3 +259,13 @@ def test_report_on_partial_run_sets(prepared_tmp_with_runs, tmp_path, pattern, a
     rep = (paths.root / "results" / "REPORT.md").read_text(encoding="utf-8")
     for name in absent:
         assert f"no runs for {name}" in rep
+
+
+def test_missing_expected_run_warns(tmp_path):
+    paths = Paths(tmp_path)
+    paths.runs.mkdir(parents=True)
+    with pytest.warns(UserWarning, match="missing") as rec:
+        build_report(paths, expected_names=["original_binary_main_rf"])
+    msgs = [str(w.message) for w in rec if "missing" in str(w.message)]
+    assert len(msgs) == 1
+    assert "(3)" in msgs[0] and msgs[0].count("original_binary_main_rf seed") == 3
