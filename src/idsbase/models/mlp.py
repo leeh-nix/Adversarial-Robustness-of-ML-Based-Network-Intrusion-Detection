@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from idsbase.models.preprocess import LogStandardiser
+from idsbase.models.preprocess import TRANSFORM_NAME, LogStandardiser
 from idsbase.models.weights import balanced_class_weights
 
 PREDICT_BATCH = 65_536
@@ -59,7 +59,6 @@ class MLPModel:
         self.transformer = LogStandardiser().fit(X_train)  # train rows only
         Xt = torch.from_numpy(self.transform(X_train))
         Xv = torch.from_numpy(self.transform(X_val))
-        clipped_val = self.transformer.clipped_last
         self.n_features = int(Xt.shape[1])
 
         self.network = build_network(
@@ -137,7 +136,7 @@ class MLPModel:
             **self.params,
             "epochs_trained": epochs,
             "best_val_loss": best_loss,
-            "clipped_val": int(clipped_val),
+            "transform": TRANSFORM_NAME,
         }
 
     def predict_scores(self, X) -> np.ndarray:

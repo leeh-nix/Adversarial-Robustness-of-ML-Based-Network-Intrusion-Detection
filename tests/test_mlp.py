@@ -122,6 +122,7 @@ def test_non_finite_val_loss_raises(binary_data):
         )
 
 
-def test_clipped_val_recorded(binary_data):
+def test_transform_recorded(binary_data):
     m = fit_mlp(binary_data, seed=0)
-    assert isinstance(m.fitted_params["clipped_val"], int)
+    assert m.fitted_params["transform"] == "signed_log1p_standardise"
+    assert "clipped_val" not in m.fitted_params

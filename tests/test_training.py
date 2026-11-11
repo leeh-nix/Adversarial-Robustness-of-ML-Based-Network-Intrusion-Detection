@@ -54,7 +54,9 @@ def test_existing_run_not_overwritten(prepared_tmp):
     with pytest.raises(FileExistsError):
         run_experiment(c, 0, prepared_tmp)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
-    assert {"transform_fit_rows", "log_cols", "clipped_val", "clipped_test"} <= set(meta)
+    assert "transform_fit_rows" in meta
+    assert meta["transform"] == "signed_log1p_standardise"
+    assert not {"log_cols", "clipped_val", "clipped_test"} & set(meta)
     run_experiment(c, 0, prepared_tmp, overwrite=True)
 
 

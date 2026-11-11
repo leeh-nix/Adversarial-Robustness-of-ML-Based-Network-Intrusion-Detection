@@ -200,9 +200,7 @@ def run_experiment(
     if cfg.model == "mlp":
         tr = model.transformer
         meta["transform_fit_rows"] = tr.n_fit_rows
-        meta["log_cols"] = [f for f, b in zip(features, tr.log_cols) if b]
-        meta["clipped_val"] = int(model.fitted_params["clipped_val"])
-        meta["clipped_test"] = int(tr.clipped_last)  # set by the test predict_scores above
+        meta["transform"] = model.fitted_params["transform"]
     (tmp_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     (tmp_dir / "config.yaml").write_text(yaml.safe_dump(asdict(cfg)), encoding="utf-8")
     if out_dir.exists():
