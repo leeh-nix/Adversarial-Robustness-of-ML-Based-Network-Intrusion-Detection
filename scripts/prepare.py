@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import argparse
 
+import pandas as pd
+
 from idsbase.config import Paths
 from idsbase.data.prepare import DATASET_VARIANTS, prepare
 from idsbase.data.report import PrepareSummary
+from idsbase.data.splits import (
+    assert_disjoint,
+    make_holdout_split,
+    make_main_split,
+    save_split,
+)
 
 
 def format_summary(s: PrepareSummary) -> str:
@@ -37,7 +45,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=list(DATASET_VARIANTS))
     args = parser.parse_args(argv)
-    print(format_summary(prepare(args.dataset, Paths.default())))
+    paths = Paths.default()
+    print(format_summary(prepare(args.dataset, paths)))
+    df = pd.read_parquet(paths.processed(args.dataset), columns=["row_id", "y_multi", "family"])
+    main_split = make_main_split(df)
+    holdout = make_holdout_split(df, main_split)
+    for name, split in (("main", main_split), ("holdout_dos", holdout)):
+        assert_disjoint(split)
+        save_split(split, paths.splits(args.dataset, name))
+        sizes = ", ".join(f"{k}={len(v)}" for k, v in split.items())
+        print(f"split {name}: {sizes}")
     return 0
 
 
