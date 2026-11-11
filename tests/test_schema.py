@@ -34,10 +34,12 @@ from real_headers import CORRECTED_HEADER, ORIGINAL_HEADER
 
 from idsbase.data.schema import (
     ALIASES,
+    CORRECTED_ONLY_COLUMNS,
     EXCLUDED_FEATURES,
     IDENTIFIER_COLUMNS,
     METADATA_COLUMNS,
     canonical,
+    dedup_features,
     feature_columns,
     load_raw,
     normalise_columns,
@@ -114,3 +116,14 @@ def test_real_headers_share_exactly_76_features():
         "total_tcp_flow_time",
     }  # fmt: skip
     assert not banned & set(shared)
+
+
+def test_dedup_features_is_the_76_shared_model_space():
+    o_df = normalise_columns(_header_only_frame(ORIGINAL_HEADER), "original")
+    c_df = normalise_columns(_header_only_frame(CORRECTED_HEADER), "corrected")
+    shared = shared_features(feature_columns(o_df), feature_columns(c_df))
+    assert dedup_features(c_df) == [f for f in feature_columns(c_df) if f in set(shared)]
+    assert sorted(dedup_features(c_df)) == shared
+    assert sorted(dedup_features(o_df)) == shared
+    assert not set(CORRECTED_ONLY_COLUMNS) & set(dedup_features(c_df))
+    assert "dst_port" not in dedup_features(c_df)

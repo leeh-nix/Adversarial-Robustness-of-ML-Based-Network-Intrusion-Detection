@@ -12,7 +12,7 @@ from idsbase.data.dedup import deduplicate
 from idsbase.data.labels import add_label_columns
 from idsbase.data.manifest import manifest_hash, verify_manifest
 from idsbase.data.report import PrepareSummary, StepLog
-from idsbase.data.schema import feature_columns, load_raw, normalise_columns
+from idsbase.data.schema import dedup_features, feature_columns, load_raw, normalise_columns
 
 # variant name -> (source release, how Attempted rows are handled)
 DATASET_VARIANTS: dict[str, tuple[str, Literal["drop", "benign"]]] = {
@@ -41,7 +41,7 @@ def prepare(variant: str, paths: Paths) -> PrepareSummary:
     steps += logs
     df, logs, n_attempted = add_label_columns(df, attempted=attempted_mode)
     steps += logs
-    df, logs, n_conflicting = deduplicate(df, features)
+    df, logs, n_conflicting = deduplicate(df, dedup_features(df))
     steps += logs
 
     out = df[[*features, "y_multi", "y_binary", "family"]].reset_index(drop=True)

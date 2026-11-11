@@ -11,6 +11,15 @@ IDENTIFIER_COLUMNS = ("id", "flow_id", "src_ip", "src_port", "dst_ip", "dst_port
 # Label metadata: ``attempted_category`` leaks the label and must never be a feature.
 METADATA_COLUMNS = ("attempted_category",)
 EXCLUDED_FEATURES = ("dst_port",)
+# Columns only the corrected release has; they are dropped at training (not in the 76 shared features).
+CORRECTED_ONLY_COLUMNS = (
+    "protocol",
+    "fwd_rst_flags",
+    "bwd_rst_flags",
+    "icmp_code",
+    "icmp_type",
+    "total_tcp_flow_time",
+)
 LABEL_COLUMN = "label"
 
 # Per-version {canonical raw name: shared canonical name}. The corrected release's
@@ -93,3 +102,9 @@ def feature_columns(df: pd.DataFrame) -> list[str]:
 def shared_features(a: list[str], b: list[str]) -> list[str]:
     """Sorted intersection of two feature lists minus ``EXCLUDED_FEATURES``."""
     return sorted((set(a) & set(b)) - set(EXCLUDED_FEATURES))
+
+
+def dedup_features(df: pd.DataFrame) -> list[str]:
+    """Feature columns defining a duplicate: the shared model space (no corrected-only, no dst_port)."""
+    drop = {*CORRECTED_ONLY_COLUMNS, *EXCLUDED_FEATURES}
+    return [c for c in feature_columns(df) if c not in drop]
