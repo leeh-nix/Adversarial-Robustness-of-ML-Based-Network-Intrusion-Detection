@@ -1,6 +1,8 @@
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -90,3 +92,50 @@ def synthetic_processed(n: int = 3000, seed: int = 0):
 @pytest.fixture
 def synth():
     return synthetic_processed(3000)
+
+
+@dataclass
+class SplitData:
+    X_train: np.ndarray
+    y_train: np.ndarray
+    X_val: np.ndarray
+    y_val: np.ndarray
+    X_test: np.ndarray
+    y_test: np.ndarray
+
+    @property
+    def train_val(self) -> tuple:
+        return (self.X_train, self.y_train, self.X_val, self.y_val)
+
+
+def _split(X, y, drop_train_class: int | None = None) -> SplitData:
+    n = len(y)
+    a, b = int(n * 0.6), int(n * 0.8)
+    d = SplitData(X[:a], y[:a], X[a:b], y[a:b], X[b:], y[b:])
+    if drop_train_class is not None:
+        keep = d.y_train != drop_train_class
+        d.X_train, d.y_train = d.X_train[keep], d.y_train[keep]
+    return d
+
+
+@pytest.fixture
+def binary_data() -> SplitData:
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=4000, n_informative=5, weights=[0.8, 0.2], random_state=0)
+    return _split(X, y)
+
+
+@pytest.fixture
+def multi_data() -> SplitData:
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(
+        n_samples=3000,
+        n_features=12,
+        n_informative=6,
+        n_classes=5,
+        n_clusters_per_class=1,
+        random_state=0,
+    )
+    return _split(X, y, drop_train_class=3)

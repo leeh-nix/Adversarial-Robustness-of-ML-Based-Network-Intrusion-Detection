@@ -1,0 +1,21 @@
+"""Model implementations. Task 9 registers "mlp" in build_model."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from idsbase.models.base import Model
+
+
+def build_model(name: Literal["xgb", "rf", "mlp"]) -> Model:
+    if name == "xgb":
+        from idsbase.models.xgb import XGBModel
+
+        return XGBModel()
+    if name == "rf":
+        from idsbase.models.rf import RFModel
+
+        return RFModel()
+    if name == "mlp":
+        raise NotImplementedError("mlp is added in Task 9")
+    raise ValueError(f"unknown model: {name!r}")
