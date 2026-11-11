@@ -155,7 +155,9 @@ are excluded by the intersection. Corrected non-feature columns: `id`, `flow_id`
 | web_sqli | Web Attack � Sql Injection | Web Attack - SQL Injection |
 | infiltration | Infiltration | Infiltration |
 | heartbleed | Heartbleed | Heartbleed |
-| infiltration_portscan (corrected only, family `infiltration`) | — | Infiltration - Portscan |
+| portscan (merged, see note) | — | Infiltration - Portscan |
+
+Merged: 88,460 rows across the two labels share identical feature vectors (single-probe scan flows); scanner identity is not a flow feature.
 
 `… - Attempted` labels (corrected only) are handled by `is_attempted`.
 

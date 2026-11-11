@@ -43,7 +43,7 @@ def test_unknown_label_raises():
         ("Web Attack - SQL Injection", "web_sqli"),
         ("Web Attack - XSS", "web_xss"),
         ("FTP-Patator", "ftp_patator"),
-        ("Infiltration - Portscan", "infiltration_portscan"),
+        ("Infiltration - Portscan", "portscan"),
         ("Heartbleed", "heartbleed"),
     ],
 )
@@ -69,8 +69,9 @@ def test_attempted_rows_dropped(corrected_df):
     assert set(out["y_binary"]) <= {0, 1}
     assert (out.loc[out.y_multi == "benign", "y_binary"] == 0).all()
     assert (out.loc[out.y_multi != "benign", "y_binary"] == 1).all()
-    row = out[out.y_multi == "infiltration_portscan"]
-    assert len(row) == 1 and (row["family"] == "infiltration").all()
+    assert (out.loc[out.y_multi == "portscan", "family"] == "portscan").all()
+    assert (out.label == "Infiltration - Portscan").sum() == 1
+    assert out.loc[out.label == "Infiltration - Portscan", "y_multi"].iloc[0] == "portscan"
 
 
 def test_attempted_benign_mode(corrected_df):
@@ -96,5 +97,5 @@ def test_original_has_no_attempted(original_df):
 
 def test_every_class_has_family():
     assert set(FAMILIES) == set(CLASSES)
-    assert CLASSES[-1] == "infiltration_portscan"
-    assert FAMILIES["infiltration_portscan"] == "infiltration"
+    assert len(CLASSES) == 15 and CLASSES[-1] == "heartbleed"
+    assert normalise_label("Infiltration - Portscan") == "portscan"

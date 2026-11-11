@@ -26,7 +26,6 @@ CLASSES: tuple[str, ...] = (
     "web_sqli",
     "infiltration",
     "heartbleed",
-    "infiltration_portscan",
 )
 
 FAMILIES: dict[str, str] = {
@@ -45,7 +44,6 @@ FAMILIES: dict[str, str] = {
     "web_sqli": "web",
     "infiltration": "infiltration",
     "heartbleed": "heartbleed",
-    "infiltration_portscan": "infiltration",
 }
 
 # Keys are normalised labels (lowercase, non-alphanumeric runs -> one space, stripped).
@@ -66,7 +64,7 @@ LABEL_ALIASES: dict[str, str] = {
     "web attack sql injection": "web_sqli",
     "infiltration": "infiltration",
     "heartbleed": "heartbleed",
-    "infiltration portscan": "infiltration_portscan",
+    "infiltration portscan": "portscan",
 }
 
 _ATTEMPTED_SUFFIX = " attempted"
