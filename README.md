@@ -63,7 +63,8 @@ uv run python scripts/run_all.py
 uv run python scripts/run_all.py --only "corrected_binary_main_*"   # a subset (fnmatch on the name)
 uv run python scripts/run_all.py --overwrite                        # redo existing runs
 
-# quick end-to-end check on a small sample, in a temp directory (about 1 min)
+# quick end-to-end check on a small sample, in a temp directory (about 1 min);
+# needs the processed parquets, so run the prepare steps first
 uv run python scripts/run_all.py --smoke
 ```
 

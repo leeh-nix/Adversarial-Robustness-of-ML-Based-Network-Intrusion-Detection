@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     cfgs = [load_config(p, root=REPO_ROOT) for p in yamls]
     if args.only:
         cfgs = [c for c in cfgs if fnmatch.fnmatch(c.name, args.only)]
+    if not cfgs:
+        print(f"no configs match {args.only}")
+        return 2
     if args.smoke:
         cfgs = [_shrink(c) for c in cfgs]
 
@@ -104,6 +107,9 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     os.environ["IDS_ROOT"] = str(paths.root)
     t_start = time.perf_counter()
     failures: list[str] = []
+    attempted = [
+        c.name for c in cfgs if not (args.smoke and not paths.processed(c.dataset).is_file())
+    ]
     try:
         total = len(cfgs) * len(SEEDS)
         i = 0
@@ -138,7 +144,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
             traceback.print_exc()
             failures.append(f"cross_eval: {exc}")
         try:
-            build_report(paths, seeds=SEEDS)
+            build_report(paths, seeds=SEEDS, expected_names=attempted)
             print(paths.root / "results" / "REPORT.md", flush=True)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

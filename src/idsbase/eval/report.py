@@ -53,12 +53,13 @@ def write_table(df: pd.DataFrame, tables: Path, name: str) -> None:
     (tables / f"{name}.md").write_text(to_markdown(df), encoding="utf-8")
 
 
-def _expected(seeds) -> list[tuple[str, int]]:
-    names = sorted(p.stem for p in EXPERIMENTS_DIR.glob("*.yaml"))
+def _expected(seeds, names=None) -> list[tuple[str, int]]:
+    if names is None:
+        names = sorted(p.stem for p in EXPERIMENTS_DIR.glob("*.yaml"))
     return [(n, s) for n in names for s in seeds]
 
 
-def _load_runs(paths: Paths, seeds) -> tuple[pd.DataFrame, dict[tuple[str, int], Path]]:
+def _load_runs(paths: Paths, seeds, names=None) -> tuple[pd.DataFrame, dict[tuple[str, int], Path]]:
     dirs: dict[tuple[str, int], Path] = {}
     rows = []
     for d in sorted(paths.runs.glob("*__seed*")):
@@ -67,7 +68,7 @@ def _load_runs(paths: Paths, seeds) -> tuple[pd.DataFrame, dict[tuple[str, int],
         r = evaluate_run(d)
         rows.append(r)
         dirs[(r["name"], r["seed"])] = d
-    missing = [(n, s) for n, s in _expected(seeds) if (n, s) not in dirs]
+    missing = [(n, s) for n, s in _expected(seeds, names) if (n, s) not in dirs]
     if missing:
         listing = ", ".join(f"{n} seed{s}" for n, s in missing)
         warnings.warn(f"missing runs ({len(missing)}): {listing}", UserWarning, stacklevel=3)
@@ -301,8 +302,11 @@ def _section(title: str, name: str, df: pd.DataFrame) -> str:
     return f"### {title}\n\n{to_markdown(df)}\n[{name}.csv](tables/{name}.csv)\n"
 
 
-def build_report(paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS) -> None:
-    runs, dirs = _load_runs(paths, seeds)
+def build_report(
+    paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS, expected_names=None
+) -> None:
+    """``expected_names``: experiment names that should have runs (default: every YAML)."""
+    runs, dirs = _load_runs(paths, seeds, expected_names)
     paths.tables.mkdir(parents=True, exist_ok=True)
     paths.figures.mkdir(parents=True, exist_ok=True)
 
