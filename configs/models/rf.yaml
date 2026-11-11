@@ -1,0 +1,7 @@
+grid:
+- {min_samples_leaf: 1, max_features: sqrt, n_estimators: 300}
+- {min_samples_leaf: 1, max_features: 0.3, n_estimators: 300}
+- {min_samples_leaf: 5, max_features: sqrt, n_estimators: 300}
+- {min_samples_leaf: 5, max_features: 0.3, n_estimators: 300}
+- {min_samples_leaf: 20, max_features: sqrt, n_estimators: 300}
+- {min_samples_leaf: 20, max_features: 0.3, n_estimators: 300}

@@ -1,0 +1,7 @@
+grid:
+- {max_depth: 4, learning_rate: 0.1, n_estimators: 1000, early_stopping_rounds: 20}
+- {max_depth: 4, learning_rate: 0.3, n_estimators: 1000, early_stopping_rounds: 20}
+- {max_depth: 8, learning_rate: 0.1, n_estimators: 1000, early_stopping_rounds: 20}
+- {max_depth: 8, learning_rate: 0.3, n_estimators: 1000, early_stopping_rounds: 20}
+- {max_depth: 12, learning_rate: 0.1, n_estimators: 1000, early_stopping_rounds: 20}
+- {max_depth: 12, learning_rate: 0.3, n_estimators: 1000, early_stopping_rounds: 20}
