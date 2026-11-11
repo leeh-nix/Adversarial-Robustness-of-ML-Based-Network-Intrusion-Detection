@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import yaml
 from sklearn.metrics import roc_auc_score
 
 from idsbase.models import build_model
@@ -58,3 +59,44 @@ def test_balanced_weights():
 def test_build_model_unknown():
     with pytest.raises(ValueError):
         build_model("nope")
+
+
+XGB_SUB = {**SMALL["xgb"], "subsample": 0.8, "colsample_bytree": 0.8}
+
+
+def _xgb_scores(data, seed):
+    m = build_model("xgb")
+    m.fit(*data.train_val, params=XGB_SUB, n_classes=2, seed=seed)
+    return m.predict_scores(data.X_test)
+
+
+def test_xgb_seed_changes_predictions_and_same_seed_repeats(binary_data):
+    a0, a0b, a1 = (_xgb_scores(binary_data, s) for s in (0, 0, 1))
+    assert np.array_equal(a0, a0b)
+    assert not np.array_equal(a0, a1)
+
+
+def test_xgb_grid_subsamples_every_entry():
+    from pathlib import Path
+
+    grid = yaml.safe_load(
+        (Path(__file__).parents[1] / "configs" / "models" / "xgb.yaml").read_text(encoding="utf-8")
+    )["grid"]
+    assert grid and all(g["subsample"] == 0.8 and g["colsample_bytree"] == 0.8 for g in grid)
+
+
+def test_xgb_multiclass_early_stopping_eval_is_weighted(multi_data, monkeypatch):
+    from xgboost import XGBClassifier
+
+    seen = {}
+    orig = XGBClassifier.fit
+
+    def spy(self, *a, **k):
+        seen.update(k)
+        return orig(self, *a, **k)
+
+    monkeypatch.setattr(XGBClassifier, "fit", spy)
+    m = build_model("xgb")
+    m.fit(*multi_data.train_val, params=SMALL["xgb"], n_classes=5, seed=0)
+    sw = seen["sample_weight_eval_set"]
+    assert len(sw) == 1 and sw[0].dtype == np.float64 and (sw[0] > 0).all()

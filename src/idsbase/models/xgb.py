@@ -8,7 +8,7 @@ import numpy as np
 from xgboost import XGBClassifier
 
 from idsbase.models.base import read_meta, write_meta
-from idsbase.models.weights import sample_weights
+from idsbase.models.weights import balanced_class_weights, sample_weights
 
 
 class XGBModel:
@@ -46,7 +46,12 @@ class XGBModel:
             ytr = np.searchsorted(present, y_train)
             keep = np.isin(y_val, present)
             Xv, yv = X_val[keep], np.searchsorted(present, y_val[keep])
-            fit_kw = {"sample_weight": sample_weights(ytr, len(present))}
+            k = len(present)
+            fit_kw = {
+                "sample_weight": sample_weights(ytr, k),
+                # early stopping sees the same (train-derived) class weighting as training
+                "sample_weight_eval_set": [balanced_class_weights(ytr, k)[yv]],
+            }
         self.model = XGBClassifier(**clf_kw)
         self.model.fit(X_train, ytr, eval_set=[(Xv, yv)], verbose=False, **fit_kw)
         self.fitted_params = {**kw, "best_iteration": int(self.model.best_iteration)}
