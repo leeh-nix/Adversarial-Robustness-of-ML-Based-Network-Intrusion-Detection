@@ -5,31 +5,159 @@ Facts about the raw CSVs; input to the cleaning and preprocessing tasks.
 
 ### Source URL
 
-(filled after download)
+https://cicresearch.ca/CICDataset/CIC-IDS-2017/ (sign-up form). The user downloaded
+`MachineLearningCSV.zip` by hand (235,102,953 bytes, zip CRC test passed) and it
+was extracted with `scripts/download.py` on 2026-11-12. An earlier 160 MB copy was
+truncated and discarded.
 
 ### Files
 
-(filled after download)
+All under `MachineLearningCVE/`, 79 columns each:
+
+| File | Rows |
+|---|---|
+| Monday-WorkingHours.pcap_ISCX.csv | 529,918 |
+| Tuesday-WorkingHours.pcap_ISCX.csv | 445,909 |
+| Wednesday-workingHours.pcap_ISCX.csv | 692,703 |
+| Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv | 170,366 |
+| Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv | 288,602 |
+| Friday-WorkingHours-Morning.pcap_ISCX.csv | 191,033 |
+| Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv | 286,467 |
+| Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv | 225,745 |
 
 ### Total rows
 
-(filled after download)
+2,830,743 (matches the commonly published figure).
 
 ### Header row (repr)
 
-(filled after download)
+```
+' Destination Port', ' Flow Duration', ' Total Fwd Packets', ' Total Backward Packets',
+'Total Length of Fwd Packets', ' Total Length of Bwd Packets', ' Fwd Packet Length Max',
+' Fwd Packet Length Min', ' Fwd Packet Length Mean', ' Fwd Packet Length Std',
+'Bwd Packet Length Max', ' Bwd Packet Length Min', ' Bwd Packet Length Mean',
+' Bwd Packet Length Std', 'Flow Bytes/s', ' Flow Packets/s', ' Flow IAT Mean',
+' Flow IAT Std', ' Flow IAT Max', ' Flow IAT Min', 'Fwd IAT Total', ' Fwd IAT Mean',
+' Fwd IAT Std', ' Fwd IAT Max', ' Fwd IAT Min', 'Bwd IAT Total', ' Bwd IAT Mean',
+' Bwd IAT Std', ' Bwd IAT Max', ' Bwd IAT Min', 'Fwd PSH Flags', ' Bwd PSH Flags',
+' Fwd URG Flags', ' Bwd URG Flags', ' Fwd Header Length', ' Bwd Header Length',
+'Fwd Packets/s', ' Bwd Packets/s', ' Min Packet Length', ' Max Packet Length',
+' Packet Length Mean', ' Packet Length Std', ' Packet Length Variance', 'FIN Flag Count',
+' SYN Flag Count', ' RST Flag Count', ' PSH Flag Count', ' ACK Flag Count',
+' URG Flag Count', ' CWE Flag Count', ' ECE Flag Count', ' Down/Up Ratio',
+' Average Packet Size', ' Avg Fwd Segment Size', ' Avg Bwd Segment Size',
+' Fwd Header Length.1', 'Fwd Avg Bytes/Bulk', ' Fwd Avg Packets/Bulk',
+' Fwd Avg Bulk Rate', ' Bwd Avg Bytes/Bulk', ' Bwd Avg Packets/Bulk',
+'Bwd Avg Bulk Rate', 'Subflow Fwd Packets', ' Subflow Fwd Bytes',
+' Subflow Bwd Packets', ' Subflow Bwd Bytes', 'Init_Win_bytes_forward',
+' Init_Win_bytes_backward', ' act_data_pkt_fwd', ' min_seg_size_forward',
+'Active Mean', ' Active Std', ' Active Max', ' Active Min', 'Idle Mean', ' Idle Std',
+' Idle Max', ' Idle Min', ' Label'
+```
+
+Quirks:
+- Leading spaces on most names.
+- `Fwd Header Length` appears twice (pandas reads the second copy as `Fwd Header Length.1`). The two are identical on all 2.83M rows.
+- `CWE Flag Count` is a typo for CWR.
 
 ### Labels with counts
 
-(filled after download)
+| Label (ascii) | Count |
+|---|---|
+| BENIGN | 2,273,097 |
+| DoS Hulk | 231,073 |
+| PortScan | 158,930 |
+| DDoS | 128,027 |
+| DoS GoldenEye | 10,293 |
+| FTP-Patator | 7,938 |
+| SSH-Patator | 5,897 |
+| DoS slowloris | 5,796 |
+| DoS Slowhttptest | 5,499 |
+| Bot | 1,966 |
+| Web Attack � Brute Force | 1,507 |
+| Web Attack � XSS | 652 |
+| Infiltration | 36 |
+| Web Attack � Sql Injection | 21 |
+| Heartbleed | 11 |
+
+The web-attack separator in this copy is the literal U+FFFD replacement character
+(UTF-8 bytes `EF BF BD`), not cp1252 `0x96`. Label normalisation must handle both.
 
 ### Identifier columns present
 
-(filled after download)
+Only `Destination Port`. MachineLearningCSV has **no** Flow ID, IP, source port,
+timestamp or Protocol columns.
 
 ### Encoding
 
-(filled after download)
+UTF-8 (all 8 files decode). Printing labels to a Windows console needs
+`PYTHONIOENCODING=utf-8` or `ascii()`, because of U+FFFD.
+
+### Data quirks (whole dataset)
+
+- Rows with ±inf in any feature: 2,867. Rows with NaN: 1,358 (`Flow Bytes/s`).
+- Negative values:
+  - `Init_Win_bytes_forward` (1,001,189 rows) and `Init_Win_bytes_backward` (1,441,552 rows): -1 means "not observed".
+  - `Flow IAT Min` (2,891 rows), `Flow Duration` / `Flow Packets/s` / `Flow IAT Mean` / `Flow IAT Max` (115 each), `Flow Bytes/s` (85), header lengths and `min_seg_size_forward` (35), `Fwd IAT Min` (17).
+- Constant (zero-variance) columns: `Bwd PSH Flags`, `Bwd URG Flags`, and all six `*Avg Bytes/Packets/Bulk Rate` bulk columns.
+
+## Column mapping (original → shared canonical names)
+
+The corrected version's canonical names are the shared names. Original aliases,
+after `canonical()`:
+
+| original canonical | shared canonical |
+|---|---|
+| destination_port | dst_port |
+| total_fwd_packets | total_fwd_packet |
+| total_backward_packets | total_bwd_packets |
+| total_length_of_fwd_packets | total_length_of_fwd_packet |
+| total_length_of_bwd_packets | total_length_of_bwd_packet |
+| min_packet_length | packet_length_min |
+| max_packet_length | packet_length_max |
+| cwe_flag_count | cwr_flag_count |
+| avg_fwd_segment_size | fwd_segment_size_avg |
+| avg_bwd_segment_size | bwd_segment_size_avg |
+| fwd_header_length_1 | fwd_header_length (identical duplicate, dropped) |
+| fwd_avg_bytes_bulk | fwd_bytes_bulk_avg |
+| fwd_avg_packets_bulk | fwd_packet_bulk_avg |
+| fwd_avg_bulk_rate | fwd_bulk_rate_avg |
+| bwd_avg_bytes_bulk | bwd_bytes_bulk_avg |
+| bwd_avg_packets_bulk | bwd_packet_bulk_avg |
+| bwd_avg_bulk_rate | bwd_bulk_rate_avg |
+| init_win_bytes_forward | fwd_init_win_bytes |
+| init_win_bytes_backward | bwd_init_win_bytes |
+| act_data_pkt_fwd | fwd_act_data_pkts |
+| min_seg_size_forward | fwd_seg_size_min |
+
+Every other original name already equals the corrected canonical name. With this
+map, all 76 original features are shared. Corrected-only columns (`protocol`,
+`fwd_rst_flags`, `bwd_rst_flags`, `icmp_code`, `icmp_type`, `total_tcp_flow_time`)
+are excluded by the intersection. Corrected non-feature columns: `id`, `flow_id`,
+`src_ip`, `src_port`, `dst_ip`, `dst_port`, `timestamp`, `label`, `attempted_category`.
+
+## Label mapping (both versions → CLASSES)
+
+| class | original label | corrected label |
+|---|---|---|
+| benign | BENIGN | BENIGN |
+| dos_hulk | DoS Hulk | DoS Hulk |
+| dos_goldeneye | DoS GoldenEye | DoS GoldenEye |
+| dos_slowloris | DoS slowloris | DoS Slowloris |
+| dos_slowhttptest | DoS Slowhttptest | DoS Slowhttptest |
+| ddos | DDoS | DDoS |
+| portscan | PortScan | Portscan |
+| ftp_patator | FTP-Patator | FTP-Patator |
+| ssh_patator | SSH-Patator | SSH-Patator |
+| bot | Bot | Botnet |
+| web_bruteforce | Web Attack � Brute Force | Web Attack - Brute Force |
+| web_xss | Web Attack � XSS | Web Attack - XSS |
+| web_sqli | Web Attack � Sql Injection | Web Attack - SQL Injection |
+| infiltration | Infiltration | Infiltration |
+| heartbleed | Heartbleed | Heartbleed |
+| infiltration_portscan (corrected only, family `infiltration`) | — | Infiltration - Portscan |
+
+`… - Attempted` labels (corrected only) are handled by `is_attempted`.
 
 ## corrected
 
