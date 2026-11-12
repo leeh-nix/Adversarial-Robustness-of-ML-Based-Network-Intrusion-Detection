@@ -324,3 +324,21 @@ Observations:
   classes are too small for reliable per-class metrics; expect high variance there.
 - Splits (main train/val/test): original 1,562,836 / 334,894 / 334,894; corrected
   1,193,504 / 255,751 / 255,751; corrected_attempted_benign 1,199,857 / 257,113 / 257,113.
+
+## Training results: notes (2026-11-12)
+
+Full run: 63 runs, 0 failures, 38,596 s (10.7 h) on CPU. Tables, figures and
+`results/REPORT.md` are committed; per-run models and predictions in `results/runs/` are not.
+
+Cross-evaluation MLP collapse (binary PR-AUC 0.10 on the corrected test set, below the 0.165
+attack-prevalence baseline, while trees keep 0.98+). Checked, not a bug:
+- Reloading the saved original MLP reproduces its stored test scores exactly (max abs diff 0).
+- The model scores corrected attacks *lower* than corrected benign flows (median score
+  4e-35 vs 1e-9): its ranking is inverted, not merely noisy.
+- Several shared features are defined differently by the corrected extractor. Benign-flow
+  median shift in signed-log space, in units of the original's std: `fwd_seg_size_min` 3.2,
+  `subflow_fwd_packets` 1.3, `fwd_header_length` 1.25, `subflow_bwd_packets` 1.2,
+  `bwd_packet_length_min` 1.0.
+- Trees only compare features against split thresholds, so a shift that keeps rows on the same
+  side of a split is harmless; the MLP is a smooth function of every feature and extrapolates.
+  This is the feature-definition shift the corrected release was built to fix.
