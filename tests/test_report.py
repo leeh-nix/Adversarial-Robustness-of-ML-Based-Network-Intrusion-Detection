@@ -38,6 +38,16 @@ def test_compare_higher():
     assert compare([0.5, 0.5], [0.9, 0.9])["verdict"] == "higher on corrected"
 
 
+def test_compare_tiny_delta_with_zero_std_is_noise():
+    # Seeds that agree exactly (std 0) must not turn a 0.00003 gap into a finding.
+    r = compare([0.99996] * 3, [0.99999] * 3)
+    assert r["verdict"] == "within noise"
+
+
+def test_compare_delta_just_above_min_delta_counts():
+    assert compare([0.990] * 3, [0.9915] * 3)["verdict"] == "higher on corrected"
+
+
 @pytest.fixture(scope="module")
 def prepared_tmp_with_runs(tmp_path_factory):
     paths = Paths(tmp_path_factory.mktemp("report"))

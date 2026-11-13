@@ -23,6 +23,9 @@ CROSS_FILE = "cross_corrected_test_predictions.parquet"
 OPERATING_POINTS = ("maxf1", "fpr001")
 BINARY_METRICS = ("precision", "recall", "f1", "fpr")
 PROB_COLUMNS = [f"p_{c}" for c in CLASSES]
+# Smallest |delta| reported as a difference. Seeds can agree exactly (std 0), and a gap
+# below this is invisible at the tables' 4-decimal precision and has no practical meaning.
+MIN_DELTA = 0.001
 
 
 def mean_std(values: list[float]) -> tuple[float, float]:
@@ -38,7 +41,7 @@ def compare(orig: list[float], corr: list[float]) -> dict:
     om, os_ = mean_std(orig)
     cm, cs = mean_std(corr)
     delta = cm - om
-    if abs(delta) <= os_ + cs:
+    if abs(delta) <= max(os_ + cs, MIN_DELTA):
         verdict = "within noise"
     else:
         verdict = "higher on corrected" if delta > 0 else "lower on corrected"

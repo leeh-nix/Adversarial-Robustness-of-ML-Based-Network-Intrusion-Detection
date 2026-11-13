@@ -19,6 +19,7 @@ from idsbase.data.prepare import DATASET_VARIANTS
 from idsbase.data.report import PrepareSummary
 from idsbase.eval.aggregate import (
     BINARY_METRICS,
+    MIN_DELTA,
     OPERATING_POINTS,
     compare,
     evaluate_run,
@@ -344,6 +345,10 @@ def build_report(paths: Paths, seeds: tuple[int, ...] = DEFAULT_SEEDS, expected_
         (
             f"- Seeds {', '.join(map(str, seeds))}; data split seed 42. "
             "Tables show mean ± std (sample std, ddof=1) over seeds."
+        ),
+        (
+            "- A difference counts only if |Δ| exceeds both the summed seed stds and "
+            f"{MIN_DELTA}; otherwise it is reported as `within noise`."
         ),
         "- Hyperparameters tuned on seed 0 only (validation set) and reused for the other seeds.",
         (
