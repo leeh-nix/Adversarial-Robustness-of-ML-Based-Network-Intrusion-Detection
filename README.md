@@ -76,6 +76,7 @@ again. Single steps:
 uv run python scripts/train.py --config configs/experiments/corrected_binary_main_rf.yaml --seed 0
 uv run python scripts/cross_eval.py     # original-trained models on the corrected test set
 uv run python scripts/evaluate.py       # tables, figures, REPORT.md from results/runs/
+uv run python scripts/insights.py       # 7 insight figures in results/figures/insights/ (t-SNE takes a few minutes)
 ```
 
 Seed 0 does the hyper-parameter grid search (chosen on the validation set); seeds 1 and 2
@@ -87,6 +88,7 @@ reuse seed 0's chosen parameters, so run seed 0 first.
 - `data/splits/<variant>/{main,holdout_dos}/`: row-id splits
 - `results/runs/<config>__seed<N>/`: model, validation/test predictions, `meta.json` (git commit, manifest hash, chosen parameters, features)
 - `results/tables/`, `results/figures/`, `results/REPORT.md`: the evaluation (open `REPORT.md` first)
+- `results/figures/insights/`, `results/INSIGHTS.md`: seven explanatory figures and how to read them
 
 ## How long things take
 
