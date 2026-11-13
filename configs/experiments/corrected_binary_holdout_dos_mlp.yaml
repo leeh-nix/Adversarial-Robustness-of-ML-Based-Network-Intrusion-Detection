@@ -1,0 +1,5 @@
+name: corrected_binary_holdout_dos_mlp
+dataset: corrected
+task: binary
+split: holdout_dos
+model: mlp

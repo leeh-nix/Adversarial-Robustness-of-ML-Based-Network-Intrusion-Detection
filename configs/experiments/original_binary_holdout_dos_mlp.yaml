@@ -1,0 +1,5 @@
+name: original_binary_holdout_dos_mlp
+dataset: original
+task: binary
+split: holdout_dos
+model: mlp

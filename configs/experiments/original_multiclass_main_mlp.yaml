@@ -1,0 +1,5 @@
+name: original_multiclass_main_mlp
+dataset: original
+task: multiclass
+split: main
+model: mlp

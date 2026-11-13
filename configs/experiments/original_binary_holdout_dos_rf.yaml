@@ -1,0 +1,5 @@
+name: original_binary_holdout_dos_rf
+dataset: original
+task: binary
+split: holdout_dos
+model: rf
