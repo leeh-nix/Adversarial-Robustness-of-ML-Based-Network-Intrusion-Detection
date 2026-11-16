@@ -769,7 +769,9 @@ def fig_class_heatmap(by_class: pd.DataFrame, out: Path) -> str:
     for s in ax.spines.values():
         s.set_visible(False)
     eps = by_class["budget"].iloc[0]
-    ax.set_title(f"R2 evasion by attack class at eps = {eps:g}", color=INK)
+    ax.set_title(
+        f"R2 evasion by attack class at eps = {eps:g}, {_sample_name(by_class)}", color=INK
+    )
     fig.tight_layout()
     return save_figure(fig, out, "02_r2_by_class_heatmap.png")
 
@@ -835,7 +837,9 @@ def fig_knob_usage(records: pd.DataFrame, head: pd.DataFrame, out: Path) -> str:
             frameon=False,
         )
     fig.suptitle(
-        f"Which knob did the work (R2, eps = {eps:g}); bars stacked by attack family", color=INK
+        f"Which knob did the work (R2, eps = {eps:g}, {_sample_name(records)}); "
+        "bars stacked by attack family",
+        color=INK,
     )
     fig.tight_layout(rect=(0, 0.1, 1, 0.94))
     return save_figure(fig, out, "03_knob_usage.png")
