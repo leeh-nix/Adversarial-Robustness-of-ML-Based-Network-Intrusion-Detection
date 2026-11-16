@@ -223,3 +223,68 @@ def cfg(dataset: str, task: str, split: str, model: str):
         model=model,
         grid=[dict(g) for g in _TINY_GRIDS[model]],
     )
+
+
+# (n_fwd range, n_bwd range, data_share) per simulated class. The shapes differ a lot (flow
+# length, packet counts, payload mix) so that even tiny models can tell the attacks from benign.
+_EVASION_CLASSES = {
+    "benign": ((5, 12), (5, 12), 0.5),
+    "dos_hulk": ((30, 40), (1, 3), 0.9),
+    "ddos": ((2, 4), (0, 2), 0.5),
+    "portscan": ((1, 1), (0, 0), 0.0),
+}
+_EVASION_ROWS_PER_CLASS = 300
+
+
+def _evasion_frame(seed: int = 0):
+    """Processed-style frame of internally consistent flows (built with tests/flowsim.py)."""
+    import pandas as pd
+    from flowsim import extract, simulate
+
+    from idsbase.data.labels import FAMILIES
+    from idsbase.evasion.actions import APPROXIMATED, FIXED, RECOMPUTED
+
+    features = sorted(RECOMPUTED + FIXED + APPROXIMATED)
+    rng = np.random.default_rng(seed)
+    flows, labels = [], []
+    for cls, (nf, nb, share) in _EVASION_CLASSES.items():
+        for _ in range(_EVASION_ROWS_PER_CLASS):
+            n_fwd = int(rng.integers(nf[0], nf[1] + 1))
+            n_bwd = int(rng.integers(nb[0], nb[1] + 1))
+            flows.append(simulate(rng, n_fwd, n_bwd, share))
+            labels.append(cls)
+    order = rng.permutation(len(flows))
+    df = pd.DataFrame(extract([flows[i] for i in order], features), columns=features)
+    df["row_id"] = np.arange(len(df), dtype=np.int64)
+    df["y_multi"] = [labels[i] for i in order]
+    df["y_binary"] = (df["y_multi"] != "benign").astype("int64")
+    df["family"] = df["y_multi"].map(FAMILIES)
+    return df
+
+
+@pytest.fixture(scope="session")
+def evasion_tmp(tmp_path_factory):
+    """Paths with simulated corrected flows, a main split and three tiny seed-0 binary runs.
+
+    Session-scoped (training takes a few seconds), so tests must treat it as read-only.
+    """
+    from idsbase.config import Paths
+    from idsbase.data.manifest import write_manifest
+    from idsbase.data.splits import make_main_split, save_split
+    from idsbase.training import run_experiment
+
+    paths = Paths(tmp_path_factory.mktemp("evasion"))
+    df = _evasion_frame()
+    main = make_main_split(df)
+    for version in ("original", "corrected"):  # experiment_features needs both parquets
+        pq = paths.processed(version)
+        pq.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(pq, index=False)
+        raw = paths.raw(version)
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "x.csv").write_text(f"a,b\n1,{version}\n", encoding="utf-8")
+        write_manifest(raw)
+    save_split(main, paths.splits("corrected", "main"))
+    for model in ("mlp", "xgb", "rf"):
+        run_experiment(cfg("corrected", "binary", "main", model), 0, paths)
+    return paths
