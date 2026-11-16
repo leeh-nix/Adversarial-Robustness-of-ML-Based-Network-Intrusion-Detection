@@ -111,11 +111,16 @@ def _pooled_hold(rates: pd.DataFrame) -> pd.DataFrame:
 
 
 def _best_rows(df: pd.DataFrame, group: list[str]) -> pd.DataFrame:
-    """The row with the highest mean in each group; ties go to the earlier method in METHODS."""
-    d = _sorted(df.dropna(subset=["mean"]))
+    """The row with the highest mean in each group; ties go to the earlier method in METHODS.
+
+    The returned rows keep the index labels they had in ``df`` so callers can flag them in place.
+    """
+    d = df.dropna(subset=["mean"]).rename_axis("_orig").reset_index()
     if d.empty:
-        return d
-    return d.loc[d.groupby(group, sort=False)["mean"].idxmax()]
+        return df.iloc[0:0]
+    d = _sorted(d)
+    best = d.loc[d.groupby(group, sort=False)["mean"].idxmax()]
+    return best.set_index("_orig").rename_axis(df.index.name)
 
 
 def evasion_headline(rates: pd.DataFrame) -> pd.DataFrame:
@@ -155,48 +160,49 @@ def evasion_by_class(rates: pd.DataFrame, headline: pd.DataFrame) -> pd.DataFram
     return _sorted(out)[cols].reset_index(drop=True)
 
 
-def evasion_variants(rates: pd.DataFrame) -> pd.DataFrame:
-    """R2 ``hold`` vs ``stretch`` per model, method and eps (pooled classes).
+def evasion_variants(records: pd.DataFrame, threshold: str = "fpr001") -> pd.DataFrame:
+    """R2 ``hold`` vs ``stretch`` per model, method and eps (classes pooled), compared as pairs.
 
-    ``differs`` is True when the two means are further apart than the summed seed stds and
-    further than VARIANT_MIN_GAP. A single-seed std is unknown (NaN) and counts as 0 here, so a
-    gap above the minimum is flagged: with one seed there is no noise estimate to excuse it.
-    The caller must pass rates computed on seeds where both variants exist (see
-    ``_like_for_like``), otherwise hold would be averaged over more seeds than stretch.
+    Both variants attack the same flows on the same models, so for every seed where both exist
+    the difference ``stretch - hold`` is taken, and ``mean_diff`` is the mean of those. ``differs``
+    is True when ``|mean_diff|`` is above VARIANT_MIN_GAP and, with two or more seeds, also above
+    the sample std of the per-seed differences. With one seed there is no noise estimate, so only
+    the minimum gap applies. Seeds where a variant is missing are left out of that cell.
     """
-    r2 = rates[(rates["rung"] == "r2") & (rates["cls"] == "all")]
-    keys = ["model", "method", "sample", "budget"]
-    hold = r2[r2["variant"] == "hold"].set_index(keys)
-    stretch = r2[r2["variant"] == "stretch"].set_index(keys)
-    joined = (
-        hold[["mean", "std", "n_seeds"]]
-        .add_suffix("_hold")
-        .join(stretch[["mean", "std", "n_seeds"]].add_suffix("_stretch"), how="inner")
+    cols = ["model", "method", "sample", "budget", "hold_mean", "hold_std", "stretch_mean"]
+    cols += ["stretch_std", "n_seeds", "mean_diff", "differs"]
+    r2 = records[(records["rung"] == "r2") & records["variant"].isin(["hold", "stretch"])]
+    if r2.empty:
+        return pd.DataFrame(columns=cols)
+    det = r2[f"detected_{threshold}"].astype(bool)
+    ev = r2[f"evaded_{threshold}"].astype(bool) & det
+    work = r2.assign(_det=det.astype(int), _ev=ev.astype(int))
+    cell = ["model", "method", "sample", "budget"]
+    per = work.groupby([*cell, "seed", "variant"], as_index=False)[["_det", "_ev"]].sum()
+    per = per[per["_det"] > 0].copy()
+    per["rate"] = per["_ev"] / per["_det"]
+    wide = per.pivot_table(index=[*cell, "seed"], columns="variant", values="rate")
+    if not {"hold", "stretch"} <= set(wide.columns):
+        return pd.DataFrame(columns=cols)
+    wide = wide.dropna(subset=["hold", "stretch"])
+    wide["diff"] = wide["stretch"] - wide["hold"]
+    out = (
+        wide.reset_index()
+        .groupby(cell, as_index=False)
+        .agg(
+            hold_mean=("hold", "mean"),
+            hold_std=("hold", lambda v: v.std(ddof=1)),
+            stretch_mean=("stretch", "mean"),
+            stretch_std=("stretch", lambda v: v.std(ddof=1)),
+            n_seeds=("diff", "count"),
+            mean_diff=("diff", "mean"),
+            diff_std=("diff", lambda v: v.std(ddof=1)),
+        )
     )
-    out = joined.reset_index().rename(
-        columns={
-            "mean_hold": "hold_mean",
-            "std_hold": "hold_std",
-            "n_seeds_hold": "hold_seeds",
-            "mean_stretch": "stretch_mean",
-            "std_stretch": "stretch_std",
-            "n_seeds_stretch": "stretch_seeds",
-        }
-    )
-    out["gap"] = out["stretch_mean"] - out["hold_mean"]
-    noise = out["hold_std"].fillna(0) + out["stretch_std"].fillna(0)
-    out["differs"] = (out["gap"].abs() > noise) & (out["gap"].abs() > VARIANT_MIN_GAP)
-    return _sorted(out).reset_index(drop=True)
-
-
-def _like_for_like(records: pd.DataFrame) -> pd.DataFrame:
-    """Keep, for each R2 cell, only the seeds where the stretch variant was also run."""
-    r2 = records[records["rung"] == "r2"]
-    stretch_seeds = r2[r2["variant"] == "stretch"].groupby("model")["seed"].agg(set)
-    has_stretch = np.array(
-        [s in stretch_seeds.get(m, set()) for m, s in zip(r2["model"], r2["seed"], strict=True)]
-    )
-    return r2[r2["variant"].isin(["hold", "stretch"]).to_numpy() & has_stretch]
+    big = out["mean_diff"].abs() > VARIANT_MIN_GAP
+    noisy = out["diff_std"].notna() & (out["mean_diff"].abs() <= out["diff_std"])
+    out["differs"] = big & ~noisy
+    return _sorted(out.drop(columns="diff_std"))[cols].reset_index(drop=True)
 
 
 def evasion_bridge(records: pd.DataFrame, rates: pd.DataFrame, threshold: str = "fpr001"):
@@ -374,26 +380,53 @@ def _write_table(df: pd.DataFrame, tables: Path, name: str, note: str = "") -> s
     return md
 
 
-def _largest_budget_cells(head: pd.DataFrame) -> dict[tuple[str, str], tuple[float, str]]:
-    """(model, rung) -> (best mean, method) at the largest budget in the table."""
-    cells: dict[tuple[str, str], tuple[float, str]] = {}
-    if head.empty:
-        return cells
-    big = head[head["budget"] == head["budget"].max()]
-    for r in _best_rows(big, ["model", "rung"]).itertuples():
-        cells[(r.model, r.rung)] = (float(r.mean), r.method)
+def _largest_budget_cells(head: pd.DataFrame) -> dict[tuple[str, str], tuple[float, str, float]]:
+    """(model, rung) -> (best mean, method, budget) at the largest budget of the rung's own kind.
+
+    R0/R1 budgets (rho) and R2 budgets (eps) are separate grids, so the largest is taken per
+    ``budget_kind`` and nothing is dropped if the two grids differ.
+    """
+    cells: dict[tuple[str, str], tuple[float, str, float]] = {}
+    for _, kind in head.groupby("budget_kind"):
+        big = kind[kind["budget"] == kind["budget"].max()]
+        for r in _best_rows(big, ["model", "rung"]).itertuples():
+            cells[(r.model, r.rung)] = (float(r.mean), r.method, float(r.budget))
     return cells
 
 
-def headline_reading(head: pd.DataFrame) -> str:
-    """Two sentences generated from the table: the numbers, then R2 against R0 and R1.
+def _matched_counts(bridge: pd.DataFrame | None):
+    """R2 and R0/R1 at matched size, at the largest eps that has R0/R1 bridge rows."""
+    if bridge is None or bridge.empty:
+        return None
+    has_r01 = bridge[bridge["rung"].isin(["r0", "r1"])]
+    if has_r01.empty:
+        return None
+    eps = float(has_r01["eps"].max())
+    at = bridge[bridge["eps"] == eps]
+    best = {}
+    for r in _best_rows(at, ["model", "rung"]).itertuples():
+        best[(r.model, r.rung)] = (float(r.mean), r.method)
+    radius = has_r01[has_r01["eps"] == eps]["rho_used"].median()
+    return eps, radius, best
 
-    Nothing is assumed about which rung is higher; the comparison counts whatever the table says.
+
+def headline_reading(head: pd.DataFrame, bridge: pd.DataFrame | None = None) -> str:
+    """Generated reading of the headline numbers.
+
+    Sentence 1 gives each rung at its own largest budget, with the units named and no comparison
+    across units. Sentence 2 compares R2 with R0 and R1 only at matched perturbation size, from
+    the bridge table. Nothing is assumed about which rung is higher; it counts what the numbers say.
     """
     cells = _largest_budget_cells(head)
     if not cells:
         return "The headline table has no data, so there is nothing to read from it."
-    budget = float(head["budget"].max())
+    rho = sorted({v[2] for (_, r), v in cells.items() if r != "r2"})
+    eps = sorted({v[2] for (_, r), v in cells.items() if r == "r2"})
+    units = []
+    if rho:
+        units.append(f"R0/R1 at radius ρ = {', '.join(f'{b:g}' for b in rho)}")
+    if eps:
+        units.append(f"R2 at overhead ε = {', '.join(f'{b:g}' for b in eps)}")
     parts = []
     for m in MODELS:
         shown = [f"{r.upper()} {_pct(cells[(m, r)][0])}" for r in RUNGS if (m, r) in cells]
@@ -403,31 +436,54 @@ def headline_reading(head: pd.DataFrame) -> str:
             text += f" ({', '.join(missing)}: no data)"
         parts.append(f"{MODEL_NAME[m]}: {text}")
     first = (
-        f"At the largest budget in the table ({budget:g}), using each rung's best method, the "
-        f"share of detected attack flows that evaded was {'; '.join(parts)}."
+        f"At each rung's largest budget ({'; '.join(units)}; different units, so this sentence "
+        f"does not compare rungs), using each rung's best method, the share of detected attack "
+        f"flows that evaded was {'; '.join(parts)}."
     )
 
-    def versus(other: str) -> str:
-        lower = same = higher = 0
-        for m in MODELS:
-            if (m, "r2") in cells and (m, other) in cells:
-                diff = cells[(m, "r2")][0] - cells[(m, other)][0]
-                if abs(diff) <= SAME_POINTS:
-                    same += 1
-                elif diff < 0:
-                    lower += 1
-                else:
-                    higher += 1
-        total = lower + same + higher
-        if total == 0:
-            return f"R2 could not be compared with {other.upper()} (no model has both)"
-        return (
-            f"against {other.upper()}, R2 evaded fewer flows for {lower} of {total} models, "
-            f"about the same (within 1 point) for {same} and more for {higher}"
+    matched = _matched_counts(bridge)
+    if matched is None:
+        second = (
+            "A matched-size comparison of R2 with R0 and R1 is not available (no R0/R1 rows at "
+            "R2's perturbation size), so R2 is not compared with them here."
         )
+    else:
+        eps_m, radius, best = matched
 
-    second = f"Counting models, {versus('r0')}; {versus('r1')}."
-    return f"{first} {second}"
+        def versus(other: str) -> str:
+            lower = same = higher = 0
+            for m in MODELS:
+                if (m, "r2") in best and (m, other) in best:
+                    diff = best[(m, "r2")][0] - best[(m, other)][0]
+                    if abs(diff) <= SAME_POINTS:
+                        same += 1
+                    elif diff < 0:
+                        lower += 1
+                    else:
+                        higher += 1
+            total = lower + same + higher
+            if total == 0:
+                return f"R2 could not be compared with {other.upper()} (no model has both)"
+            return (
+                f"against {other.upper()}, R2 evaded fewer flows for {lower} of {total} models, "
+                f"about the same (within 1 point) for {same} and more for {higher}"
+            )
+
+        rad = f", median L-inf {radius:.2f}" if np.isfinite(radius) else ""
+        second = (
+            f"At matched perturbation size (R2 at ε = {eps_m:g}{rad}; R0/R1 given that "
+            f"radius), counting models, {versus('r0')}; {versus('r1')}."
+        )
+    text = f"{first} {second}"
+    used = [v[1] for v in cells.values()]
+    if matched is not None:
+        used += [v[1] for v in matched[2].values()]
+    if "search" in used:
+        text += (
+            " Where the best method is `search`, the number comes from the smaller search sample "
+            "(see the sample and n_detected columns), so it is noisier."
+        )
+    return text
 
 
 # ------------------------------------------------------------------ figures
@@ -643,7 +699,7 @@ def fig_bridge(bridge: pd.DataFrame, out: Path) -> str:
                     capsize=2,
                 )
         rho = sub[sub["rung"] != "r2"]["rho_used"].median() if len(sub) else np.nan
-        title = f"eps = {eps:g}" + (f", radius {rho:.2f}" if np.isfinite(rho) else "")
+        title = f"eps = {eps:g}" + (f", median radius {rho:.2f}" if np.isfinite(rho) else "")
         ax.set_title(title, color=INK)
         ax.set_xticks(range(len(MODELS)))
         ax.set_xticklabels([MODEL_NAME[m] for m in MODELS])
@@ -721,7 +777,7 @@ def _provenance(meta: dict) -> str:
     return "\n".join(
         [
             (
-                f"- Run name `{cfg.get('name', 'n/a')}`, git commit `{str(meta.get('git_commit'))[:8]}`"
+                f"- Run name `{cfg.get('name', 'n/a')}`, git commit `{str(meta.get('git_commit') or 'unknown')[:8]}`"
                 f"{dirty}."
             ),
             (
@@ -792,9 +848,12 @@ GUIDE = {
         "radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison."
     ),
     "variants": (
-        "R2 `hold` against `stretch` (the 26 approximated features held or stretched). Only seeds "
-        "where both were run are compared. `differs` is True when the gap is larger than the "
-        "summed seed std and 0.01."
+        "R2 `hold` against `stretch` (the 26 approximated features held or stretched). Both "
+        "variants attack the same flows on the same models, so they are compared as pairs: for "
+        "each seed where both were run, stretch minus hold, then the mean of those differences "
+        "(`mean_diff`). `differs` is True when the mean difference is larger than 0.01 and, with "
+        "two or more seeds, also larger than the std of the per-seed differences (with one seed "
+        "there is no noise estimate, so only the 0.01 applies)."
     ),
     "overhead": (
         "What successful R2 evasions cost: median extra bytes, extra time (microseconds) and extra "
@@ -881,17 +940,12 @@ def build_evasion_report(paths: Paths, name: str) -> None:
     rates_max = evasion_rates(records, "maxf1")
     head = evasion_headline(rates)
     by_class = evasion_by_class(rates, head)
-    like = _like_for_like(records)
-    variants = evasion_variants(evasion_rates(like, "fpr001")) if len(like) else pd.DataFrame()
+    variants = evasion_variants(records, "fpr001")
     bridge = evasion_bridge(records, rates)
     overhead = evasion_overhead(records)
     maxf1 = evasion_headline(rates_max)
     strength = evasion_strength(tuning)
 
-    if variants.empty:
-        variants = pd.DataFrame(
-            columns=["model", "method", "sample", "budget", "hold_mean", "hold_std", "differs"]
-        )
     variants["differs"] = variants["differs"].astype(bool)
 
     _write_table(head, tables, "evasion_headline")
@@ -925,7 +979,7 @@ def build_evasion_report(paths: Paths, name: str) -> None:
         + GUIDE["headline"]
         + "\n\n"
         + _embed(head)
-        + f"\n**Reading.** {headline_reading(head)}\n\n{GUIDE['transfer']}\n",
+        + f"\n**Reading.** {headline_reading(head, bridge)}\n\n{GUIDE['transfer']}\n",
         "## How to read each figure\n\n"
         + "\n\n".join(
             f"### {title}\n\n![{title}](figures/evasion/{file})\n\n{text}"
