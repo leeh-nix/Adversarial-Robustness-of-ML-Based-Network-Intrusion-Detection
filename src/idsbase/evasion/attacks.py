@@ -48,6 +48,20 @@ class PGDConfig:
     step_frac: float = 0.1
 
 
+def _step_size(cfg: PGDConfig, t: int) -> float:
+    """Step (as a fraction of the allowed range) for PGD step ``t``.
+
+    A fixed step can only land on a grid of ``step_frac`` around the start, so it cannot settle
+    into minima narrower than that. Halving it at 1/2 and again at 3/4 of the steps lets the
+    first half explore and the last quarter refine at a quarter of the original size.
+    """
+    if t >= cfg.steps * 3 // 4:
+        return cfg.step_frac / 4
+    if t >= cfg.steps // 2:
+        return cfg.step_frac / 2
+    return cfg.step_frac
+
+
 def feature_rung(features: list[str], rung: Literal["r0", "r1"]) -> tuple[np.ndarray, np.ndarray]:
     """Boolean masks ``(free, up_only)``. R0: all free. R1: only RECOMPUTED free."""
     if rung == "r0":
@@ -153,7 +167,6 @@ def _pgd_features(mlp, net, X, rho, free, up_only, box, cfg, seed, init) -> np.n
     z0 = _to_z(mlp.transformer, X)
     lo, hi = _bounds(z0, rho, free, up_only)
     rng = np.random.default_rng(seed)  # independent of torch's / numpy's global state
-    step = cfg.step_frac * rho
 
     def logit_and_grad(z: np.ndarray):
         t = torch.from_numpy(z.astype(np.float32)).requires_grad_(True)
@@ -178,11 +191,12 @@ def _pgd_features(mlp, net, X, rho, free, up_only, box, cfg, seed, init) -> np.n
     candidates.append(X.copy())
     for z in starts:
         best_z, best_l = z.copy(), np.full(len(X), np.inf)
-        for _ in range(cfg.steps + 1):
+        for t in range(cfg.steps + 1):
             logit, grad = logit_and_grad(z)
             better = logit < best_l
             best_l = np.where(better, logit, best_l)
             best_z[better] = z[better]
+            step = _step_size(cfg, t) * rho
             z = np.clip(z - step * np.sign(grad), lo, hi)  # also resets frozen coords to z0
         candidates.append(_to_raw(mlp.transformer, best_z, X, free, up_only, box))
 
@@ -322,10 +336,38 @@ def _random_actions(rng: np.random.Generator, lo: np.ndarray, hi: np.ndarray) ->
     Log-uniform because the useful size of a knob spans orders of magnitude (a 1 us delay and a
     1 s delay are both plausible). Sampling on [1, hi + 1) and flooring gives every whole value
     up to ``hi`` a chance, including ``hi`` itself; a knob with ``hi = 0`` stays 0.
+
+    The on/off coin is only flipped for knobs that can act: p, d, k with nonzero range (q only
+    matters when k is on). A draw with all of them off is the zero action, which is already
+    known, so such rows are redrawn until some knob is on. Rows with no usable knob at all can
+    only give the zero action.
     """
-    a = np.floor(np.exp(rng.random(hi.shape) * np.log(hi + 1.0)))
-    a = np.clip(a, lo, hi)
-    return np.where(rng.random(hi.shape) < 0.5, lo, a)
+    shape = hi.shape
+    a = np.clip(np.floor(np.exp(rng.random(shape) * np.log(hi + 1.0))), lo, hi)
+    live = hi[:, :3] > lo[:, :3]
+    on = (rng.random((shape[0], 3)) < 0.5) & live
+    redraw = ~on.any(axis=1) & live.any(axis=1)
+    while redraw.any():
+        on[redraw] = (rng.random((int(redraw.sum()), 3)) < 0.5) & live[redraw]
+        redraw = ~on.any(axis=1) & live.any(axis=1)
+    q_on = (rng.random(shape[0]) < 0.5) & on[:, 2]  # q is free only when extra packets exist
+    on = np.concatenate([on, q_on[:, None]], axis=1)
+    return np.where(on, a, lo)
+
+
+def _random_draw(rng, lo, hi, budget: Budget) -> np.ndarray:
+    """A random feasible whole-number candidate for the search.
+
+    The extra-packet size is capped so the bytes left after padding fit ``k`` packets. Without
+    the cap a large ``q`` breaks the byte limit and the joint projection shrinks every knob,
+    often down to k < 1 and so back to the zero action (one-packet flows, where k is the only
+    usable knob, were hit hardest).
+    """
+    a = _random_actions(rng, lo, hi)
+    left = budget.byte_lim.numpy() - budget.na.numpy() * a[:, 0]
+    q_cap = np.floor(left / np.maximum(a[:, 2], 1.0))
+    a[:, 3] = np.where(a[:, 2] >= 1, np.clip(a[:, 3], 1.0, np.maximum(q_cap, 1.0)), a[:, 3])
+    return _round(budget, a)
 
 
 def _random_start(rng, lo, hi, budget: Budget, packets_only: bool) -> np.ndarray:
@@ -379,7 +421,8 @@ def pgd_actions(
 
     The knobs have wildly different scales (bytes, microseconds, packets), so the optimiser
     works on ``u`` in [0, 1]^4 with ``a = lo + u * (hi - lo)``: a step of ``step_frac`` moves
-    every knob by the same share of its own range. Each iterate is projected into the budget,
+    every knob by the same share of its own range (halved at 1/2 and again at 3/4 of the steps,
+    see ``_step_size``). Each iterate is projected into the budget,
     and the loss is the MLP logit of the mapped row (transform done in torch, float64, cast to
     float32 for the network like ``predict_scores``).
 
@@ -439,7 +482,18 @@ def _pgd_actions(mlp, net, mapper, X, budget, cfg, seed, init) -> np.ndarray:
         z = (torch.sign(raw) * torch.log1p(torch.abs(raw)) - mean) / std
         logit = net(z.float()).squeeze(1)
         (g,) = torch.autograd.grad(logit.sum(), a)
-        return torch.nan_to_num(g.double(), nan=0.0, posinf=0.0, neginf=0.0)
+        return g.double()
+
+    def direction(a: torch.Tensor) -> torch.Tensor:
+        """Sign of the gradient with respect to u (a = lo + u * span, span >= 0).
+
+        Sign steps only need the sign, so an infinite gradient (it happens as k -> 0 on
+        one-packet flows, where the rates blow up) still gives a usable direction and is kept.
+        A NaN has no direction and counts as 0, as does a knob with zero range.
+        """
+        # nan_to_num turns NaN into 0 and +-inf into the largest float of the same sign.
+        s = torch.sign(torch.nan_to_num(grad_of_logit(a), nan=0.0))
+        return torch.where(has_range, s, torch.zeros_like(s))
 
     for a0 in starts:
         u = to_u(torch.from_numpy(a0))
@@ -449,8 +503,7 @@ def _pgd_actions(mlp, net, mapper, X, budget, cfg, seed, init) -> np.ndarray:
             judge(np.stack([_round(budget, a_np), _round(budget, np.round(a_np))]))
             if t == cfg.steps:
                 break
-            g_u = grad_of_logit(a) * span_t  # chain rule through a = lo + u * span
-            u = torch.clamp(to_u(a) - cfg.step_frac * torch.sign(g_u), 0.0, 1.0)
+            u = torch.clamp(to_u(a) - _step_size(cfg, t) * direction(a), 0.0, 1.0)
     return best_A
 
 
@@ -467,10 +520,12 @@ def search_actions(
 
     Every scored row is one query, including the zero action (the flow as it is) and ``init``,
     which come first. Phase 1 (60 % of the queries) samples random whole-number actions (each
-    knob off with probability 1/2, else log-uniform up to its bound), projected and rounded.
-    Phase 2 (the rest) refines the incumbent one knob at a time (halve, double, +step, -step),
-    projected and rounded; a round that brings no improvement halves the step, as in a pattern
-    search. All flows are scored together each round, so a model sees big arrays. Returns
+    usable knob off with probability 1/2, else log-uniform up to its bound; never all off),
+    projected and rounded, stacked into large score calls. Phase 2 (the rest) refines the
+    incumbent one knob at a time (halve, double, +step, -step), projected and rounded; a sweep
+    that brings no improvement halves the step, as in a pattern search, and moves that would
+    re-score a known point are replaced by random candidates. All flows are scored together
+    each round, so a model sees big arrays. Returns
     (n, 4) whole-number feasible actions, never worse than the zero action or ``init``.
     """
     if queries < 1:
@@ -482,32 +537,55 @@ def search_actions(
     lo, hi = _integer_box(budget)
     rng = np.random.default_rng(seed)
 
-    best_A = _zero_actions(n)
-    best_s = _score_candidates(score, mapper, X, best_A[None])[0]
+    zero = _zero_actions(n)
+    best_A = zero.copy()
+    best_s = _score_candidates(score, mapper, X, zero[None])[0]
     used = 1
     if init is not None and used < queries:
         C = _round(budget, np.asarray(init, dtype=np.float64))[None]
         _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C), ties=True)
         used += 1
 
+    # Phase 1: independent random candidates. They do not depend on each other, so as many as
+    # the memory guard allows are stacked into one score call.
     n_random = round(0.6 * queries)
-    while used < n_random:  # phase 1: independent random candidates
-        C = _round(budget, _random_actions(rng, lo, hi))[None]
+    per_call = max(1, SEARCH_BATCH_ROWS // n)
+    while used < n_random:
+        b = min(per_call, n_random - used)
+        C = np.stack([_random_draw(rng, lo, hi, budget) for _ in range(b)])
         _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C))
-        used += 1
+        used += b
 
-    # phase 2: coordinate pattern search. Each step size starts at a quarter of the knob range
-    # and is halved for a row whenever a full sweep of its moves finds nothing better.
+    # Phase 2: coordinate pattern search. Each step size starts at a quarter of the knob range
+    # and is halved for a row whenever a full sweep of its moves finds nothing better. Queries
+    # are never spent on a known point: a move that rounds back to the incumbent (a knob with
+    # zero range, q while k = 0, a knob already at its bound) or to the zero action (scored
+    # first) is replaced by a random candidate,
+    # and so is every move of a row that has converged (a full sweep at step 1 with no gain,
+    # after which sweeps would only repeat candidates already scored).
     n_moves = _MOVES_PER_KNOB * len(KNOBS)
-    step = np.maximum(np.ceil((hi - lo) / 4), 1.0)
+    step0 = np.maximum(np.ceil((hi - lo) / 4), 1.0)
+    step = step0.copy()
     move = 0
     improved = np.zeros(n, dtype=bool)  # any improvement in the current sweep
+    converged = np.zeros(n, dtype=bool)
     while used < queries:
-        C = _round(budget, _move(best_A, step, lo, hi, move % n_moves))[None]
-        improved |= _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C))
+        cand = _round(budget, _move(best_A, step, lo, hi, move % n_moves))
+        known = (cand == best_A).all(axis=1) | (cand == zero).all(axis=1) | converged
+        if known.any():
+            cand[known] = _random_draw(rng, lo, hi, budget)[known]
+        S = _score_candidates(score, mapper, X, cand[None])
+        changed = _take_better(best_A, best_s, cand[None], S)
+        # A converged row that a random candidate improves restarts the refinement there.
+        jumped = changed & converged
+        step[jumped] = step0[jumped]
+        converged &= ~jumped
+        improved |= changed & ~jumped
         used += 1
         move += 1
         if move % n_moves == 0:  # full sweep done: shrink the step on rows that did not improve
-            step = np.where(improved[:, None], step, np.maximum(np.floor(step / 2), 1.0))
+            stuck = ~improved & ~converged
+            converged |= stuck & (step == 1).all(axis=1)
+            step = np.where(stuck[:, None], np.maximum(np.floor(step / 2), 1.0), step)
             improved[:] = False
     return best_A

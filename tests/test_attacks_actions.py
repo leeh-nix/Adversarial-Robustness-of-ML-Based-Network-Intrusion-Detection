@@ -148,6 +148,74 @@ def test_search_respects_query_budget(setup):
         assert sum(calls) == queries * len(X)
 
 
+def test_pgd_step_halves_at_half_and_three_quarters():
+    cfg = PGDConfig(steps=100, step_frac=0.1)
+    got = [attacks._step_size(cfg, t) for t in (0, 49, 50, 74, 75, 99)]
+    assert got == pytest.approx([0.1, 0.1, 0.05, 0.05, 0.025, 0.025])
+
+
+def test_random_draws_never_all_off_when_a_knob_can_act(setup):
+    _, _, X, feats = setup
+    lo, hi = attacks._integer_box(Budget(X, feats, 2.0))
+    hi[0, :3] = 0  # a row where nothing can act stays at the zero action
+    live = (hi[:, :3] > lo[:, :3]).any(axis=1)
+    assert live[1:].all()
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        a = attacks._random_actions(rng, lo, hi)
+        assert ((a[:, :3] != 0).any(axis=1) == live).all()
+        assert (a[:, :3][hi[:, :3] == 0] == 0).all()  # knobs without range are never drawn
+        assert (a[a[:, 2] == 0, 3] == 1).all()  # q stays at 1 unless extra packets are on
+        assert ((a >= lo) & (a <= hi)).all()
+
+
+def test_search_spends_queries_on_new_points(setup):
+    """One-packet flows: k is the only usable knob, so a search that re-scored no-op moves or
+    draws shrunk back to zero would score the unmodified flow many times, not just once."""
+    mlp, mapper, X, feats = setup
+    one = X[X[:, feats.index("total_fwd_packet")] == 1]
+    assert len(one) >= 3
+    seen = []
+
+    def recording(R):
+        seen.append(R.copy())
+        return mlp.predict_scores(R)
+
+    queries = 60
+    search_actions(recording, mapper, one, Budget(one, feats, 2.0), queries, 0)
+    rows = np.concatenate(seen).reshape(-1, len(one), len(feats))  # every call is whole copies
+    assert rows.shape[0] == queries
+    for i in range(len(one)):
+        assert (rows[:, i] == one[i]).all(axis=1).sum() == 1  # the zero action, once
+
+
+def test_search_stacks_phase1_candidates_into_few_calls(setup, monkeypatch):
+    mlp, _, X, _ = setup
+    n = len(X)
+    queries = 45
+    n_random = round(0.6 * queries)
+
+    def run_counting():
+        calls = []
+
+        def counting(R):
+            calls.append(len(R))
+            return mlp.predict_scores(R)
+
+        search(setup, 0.5, queries=queries, score=counting)
+        return calls
+
+    calls = run_counting()
+    assert sum(calls) == queries * n
+    # zero action, one stacked phase-1 call, then one call per phase-2 move
+    assert len(calls) == 2 + (queries - n_random)
+    # with a small memory guard the stacking splits, but never exceeds the guard
+    monkeypatch.setattr(attacks, "SEARCH_BATCH_ROWS", 4 * n)
+    calls = run_counting()
+    assert sum(calls) == queries * n and max(calls) <= 4 * n
+    assert len(calls) == 1 + -(-(n_random - 1) // 4) + (queries - n_random)
+
+
 def test_larger_eps_never_scores_worse(setup):
     mlp, mapper, X, _ = setup
     small = pgd(setup, 0.1)
