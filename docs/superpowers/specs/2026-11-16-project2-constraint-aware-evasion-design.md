@@ -156,7 +156,8 @@ Everything listed in the identities is then recomputed from the new `nf, bf, SS,
 - `hold` (headline): every approximated feature keeps its original value, except for the
   ordering clamps below.
 - `stretch` (sensitivity): timing features that plausibly lengthen do so: `flow_iat_max += d`,
-  `bwd_iat_total += (nf−1)·d` when `nb > 1` with `bwd_iat_mean` recomputed, `bwd_iat_max += d`.
+  and, when `nb > 1` (a backward gap exists), `bwd_iat_total += (nf−1)·d` with `bwd_iat_mean`
+  recomputed and `bwd_iat_max += d`.
   Everything else in the class is held.
 
 **Ordering clamps (both variants).** Holding a feature must never create an impossible flow, so
