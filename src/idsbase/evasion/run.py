@@ -13,6 +13,11 @@ Two rules shape the code:
 * Budgets run in ascending order and every attack gets the previous budget's result as ``init``
   (and the attacks keep the better of ``init`` and their own result), so evasion cannot fall as
   the budget grows. That is what "monotone by construction" means here.
+
+Resuming: each seed's part has a fingerprint file (config, tuning, models, ``RECORDS_VERSION``),
+written before the part. A seed with both and a matching fingerprint is skipped; a seed with
+only one of the two is redone; a mismatch refuses and names the command that redoes it. The
+final stage also refuses stale tuning and a failed attack-strength check (``ignore_strength``).
 """
 
 from __future__ import annotations
@@ -54,6 +59,11 @@ MODELS = ("mlp", "xgb", "rf")
 TREES = ("xgb", "rf")
 RUNGS = ("r0", "r1")
 ZERO_ACTION = np.array([0.0, 0.0, 0.0, 1.0])
+# Bump whenever the attacks or the runner change what a finished tuning.json or seed part
+# contains. Both fingerprints hash it, so outputs from older code are never silently reused.
+# 2: constraint-wise budget projection, R0/R1 search on every target and at the bridge radii,
+#    unseeded MLP search in tuning, the out_of_box column.
+RECORDS_VERSION = 2
 # Doubling PGD steps and restarts must buy more than this much evasion to be adopted.
 TUNE_GAIN = 0.02
 # eps = inf may fall this far short of the largest eps (restart noise) before the attack is weak.
@@ -63,7 +73,7 @@ COLUMNS = [
     "row_id", "cls", "model", "seed", "rung", "method", "budget_kind", "budget", "variant",
     "sample", "p", "d", "k", "q", "score_before", "score_after", "thr_fpr001", "thr_maxf1",
     "detected_fpr001", "detected_maxf1", "evaded_fpr001", "evaded_maxf1", "add_bytes",
-    "add_time_us", "add_packets", "linf", "l2", "rho_used",
+    "add_time_us", "add_packets", "linf", "l2", "rho_used", "out_of_box",
 ]  # fmt: skip
 
 
@@ -131,6 +141,26 @@ def _out_dir(cfg: EvasionConfig, paths: Paths) -> Path:
 # --- helpers shared by both stages ---------------------------------------------------------
 
 
+def _command(cfg: EvasionConfig, stage: str) -> str:
+    """The exact command that redoes ``stage`` for this run (config files are named by run)."""
+    return (
+        f"uv run python scripts/evade.py --config configs/evasion/{cfg.name}.yaml "
+        f"--stage {stage} --overwrite"
+    )
+
+
+# Training box per (data root, feature list). Loading the training split takes a while and the
+# box never changes within a process, so every seed and both stages share one copy.
+_BOX_CACHE: dict[tuple[str, tuple[str, ...]], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _train_box(paths: Paths, features: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    key = (str(Path(paths.root).resolve()), tuple(features))
+    if key not in _BOX_CACHE:
+        _BOX_CACHE[key] = train_box(paths, features)
+    return _BOX_CACHE[key]
+
+
 def _load_targets(paths: Paths, seed: int) -> dict[str, Target]:
     return {m: load_target(paths, m, seed) for m in MODELS}
 
@@ -189,8 +219,23 @@ def _seed_hashes(targets: dict[str, Target]) -> dict[str, str]:
 
 def _tune_fingerprint(cfg: EvasionConfig, seed0_hashes: dict[str, str]) -> str:
     """Config fields that change what tuning computes, plus the seed-0 models it used."""
-    keys = ("tune_per_class", "sample_seed", "eps", "queries", "pgd", "budget")
-    return _fingerprint({"config": {k: getattr(cfg, k) for k in keys}, "models": seed0_hashes})
+    keys = ("tune_per_class", "sample_seed", "eps", "rho", "queries", "pgd", "budget")
+    return _fingerprint(
+        {
+            "config": {k: getattr(cfg, k) for k in keys},
+            "models": seed0_hashes,
+            "version": RECORDS_VERSION,
+        }
+    )
+
+
+def _tune_budgets(cfg: EvasionConfig) -> tuple[float, float]:
+    """(eps, rho) the strength-doubling checks run at: the largest eps and the middle rho.
+
+    With an even number of radii the upper of the two middle ones is used.
+    """
+    rho = sorted(cfg.rho)
+    return float(max(cfg.eps)), float(rho[len(rho) // 2])
 
 
 def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
@@ -206,8 +251,8 @@ def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
         done = json.loads(path.read_text(encoding="utf-8"))
         if done.get("fingerprint") != fp:
             raise RuntimeError(
-                f"{path} was made with a different config or seed-0 models; "
-                "rerun with --overwrite to redo tuning (and then the final stage)"
+                f"{path} was made with a different config, seed-0 models or code version; "
+                f"redo tuning (and then the final stage) with: {_command(cfg, 'all')}"
             )
         print("[evade] tuning.json is current, skipping tuning", flush=True)
         return done
@@ -216,23 +261,31 @@ def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
     val = eligible_sample(paths, "val", cfg.tune_per_class, cfg.sample_seed, list(targets.values()))
     X = val.X
     bcfg = cfg.budget_config()
-    box = train_box(paths, feats)
+    box = _train_box(paths, feats)
     mapper = FlowMapper(feats, "hold")
     base = cfg.pgd_config()
-    out: dict = {"fingerprint": fp, "n_tuning_flows": len(X), "pgd_base": asdict(base)}
+    tune_eps, tune_rho = _tune_budgets(cfg)
+    out: dict = {
+        "fingerprint": fp,
+        "n_tuning_flows": len(X),
+        "pgd_base": asdict(base),
+        "tune_eps": tune_eps,
+        "tune_rho": tune_rho,
+    }
 
     def r2(eps, pgd_cfg, init=None):
         A = pgd_actions(mlp.model, mapper, X, Budget(X, feats, eps, bcfg), pgd_cfg, 0, init)
         return A, _rate(mlp, mapper.apply_np(X, A))
 
     # 1. Is the base PGD strength enough? Double steps and restarts once; adopt on a real gain.
-    _, r2_base = r2(2.0, base)
-    _, r2_dbl = r2(2.0, _doubled(base))
+    # (The key names keep their historical "eps2"/"rho05"; the budgets are tune_eps/tune_rho.)
+    _, r2_base = r2(tune_eps, base)
+    _, r2_dbl = r2(tune_eps, _doubled(base))
     chosen_a = _doubled(base) if r2_dbl - r2_base > TUNE_GAIN else base
     free, up = feature_rung(feats, "r0")
 
     def r0(pgd_cfg):
-        adv = pgd_features(mlp.model, X, 0.5, free, up, box, pgd_cfg, 0)
+        adv = pgd_features(mlp.model, X, tune_rho, free, up, box, pgd_cfg, 0)
         return _rate(mlp, adv)
 
     r0_base, r0_dbl = r0(base), r0(_doubled(base))
@@ -247,8 +300,11 @@ def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
     )
 
     # 3. Gradient vs score-based R2 on the MLP at each eps (budgets ascending, results chained).
+    # The seeded search starts from the gradient result (the stronger attacker, as in the final
+    # stage), so it can never fall below it. The unseeded search starts from nothing, at each
+    # eps on its own, so it shows what score-only search finds by itself (check 2).
     eps_list = sorted(set(cfg.eps))
-    grad, score_based = {}, {}
+    grad, score_based, unseeded = {}, {}, {}
     prev_g = prev_s = None
     for eps in eps_list:
         budget = Budget(X, feats, eps, bcfg)
@@ -257,8 +313,10 @@ def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
         init = A_g if prev_s is None else _better_actions(_scorer(mlp), mapper, X, A_g, prev_s)
         prev_s = search_actions(_scorer(mlp), mapper, X, budget, cfg.queries, 1, init)
         score_based[str(float(eps))] = _rate(mlp, mapper.apply_np(X, prev_s))
+        A_u = search_actions(_scorer(mlp), mapper, X, budget, cfg.queries, 1, None)
+        unseeded[str(float(eps))] = _rate(mlp, mapper.apply_np(X, A_u))
     ref = str(float(eps_list[-1]))
-    out.update(r2_gradient=grad, r2_score=score_based)
+    out.update(r2_gradient=grad, r2_score=score_based, r2_score_unseeded=unseeded)
 
     # 2. Strength check: with no budget limit (only the physical ones) the attack must not be
     # clearly weaker than at the largest eps. It runs from scratch (init=None): starting from the
@@ -290,7 +348,8 @@ class _Seed:
         self.feats = self.mlp.features
         self.full, self.ss = full, ss
         self.X = full.X
-        self.box = train_box(paths, self.feats)
+        self.box = _train_box(paths, self.feats)
+        self.t0 = time.perf_counter()
         self.bcfg = cfg.budget_config()
         self.pgd_a = PGDConfig(**tuning["chosen_pgd_actions"])
         self.pgd_f = PGDConfig(**tuning["chosen_pgd_features"])
@@ -342,10 +401,22 @@ class _Seed:
                 "linf": np.abs(dz).max(axis=1) if n else nan,
                 "l2": np.sqrt((dz**2).sum(axis=1)) if n else nan,
                 "rho_used": np.full(n, np.nan if rho_used is None else rho_used),
+                # R0/R1 are clipped to the training range and R2 is not (its rows come from the
+                # flow mapping), so this records where an R2 row left the range a model saw.
+                "out_of_box": ((X_adv < self.box[0]) | (X_adv > self.box[1])).any(axis=1),
             }
         )
         self.frames.append(df)
         return df
+
+    def progress(self, rung, method, kind, budget, variant) -> None:
+        """One line per finished block, so a multi-hour run shows where it is."""
+        secs = time.perf_counter() - self.t0
+        print(
+            f"[evade] seed {self.seed} {rung} {method} {kind}={float(budget):g} {variant} "
+            f"{secs:.0f}s",
+            flush=True,
+        )
 
     # -- R0 / R1 ----------------------------------------------------------------------------
 
@@ -364,13 +435,23 @@ class _Seed:
         n = np.arange(len(self.X))
         adv = self.mlp_features(rung, rho, prev)
         self.emit(n, "mlp", rung, "pgd", kind, budget, "na", "full", adv, rho_used=rho_used)
+        self.progress(rung, "pgd", kind, budget, "na")
         for m in TREES:
             self.emit(n, m, rung, "transfer", kind, budget, "na", "full", adv, rho_used=rho_used)
         return adv
 
-    def feature_search(self, rung, rho, adv, prev_search) -> None:
+    def feature_search(
+        self, rung, rho, adv, prev_search, kind="rho", budget=None, rho_used=None
+    ) -> None:
+        """Score-only search in the rho ball on every target (the MLP too), search sample only.
+
+        Each target's search starts from the better (by that target's score) of the gradient
+        or transferred row ``adv`` and ``prev_search``, the previous budget's search result,
+        so R0 and R1 get the same method set as R2: gradient or transfer, plus search.
+        """
         free, up = feature_rung(self.feats, rung)
-        for m in TREES:
+        budget = rho if budget is None else budget
+        for m in MODELS:
             t = self.targets[m]
             cand = self.ss[self.det[m][self.ss]]
             if len(cand):  # flows this target does not detect are never attacked
@@ -388,8 +469,18 @@ class _Seed:
                     init,
                 )
             self.emit(
-                self.ss, m, rung, "search", "rho", rho, "na", "search", prev_search[m][self.ss]
+                self.ss,
+                m,
+                rung,
+                "search",
+                kind,
+                budget,
+                "na",
+                "search",
+                prev_search[m][self.ss],
+                rho_used=rho_used,
             )
+        self.progress(rung, "search", kind, budget, "na")
 
     # -- R2 ---------------------------------------------------------------------------------
 
@@ -415,6 +506,7 @@ class _Seed:
 
         adv = adv_of(n, A, "mlp pgd")
         mlp_frame = self.emit(n, "mlp", "r2", "pgd", "eps", eps, variant, "full", adv, A=A)
+        self.progress("r2", "pgd", "eps", eps, variant)
         for m in TREES:
             self.emit(n, m, "r2", "transfer", "eps", eps, variant, "full", adv, A=A)
         for m in MODELS:
@@ -434,6 +526,7 @@ class _Seed:
             As = prev_search[m][self.ss]
             adv_s = adv_of(self.ss, As, f"{m} search")
             self.emit(self.ss, m, "r2", "search", "eps", eps, variant, "search", adv_s, A=As)
+        self.progress("r2", "search", "eps", eps, variant)
         return A, mlp_frame
 
 
@@ -442,7 +535,7 @@ def _run_seed(cfg, paths, seed, targets, full, ss, tuning) -> pd.DataFrame:
 
     for rung in RUNGS:
         prev = None
-        prev_search = {m: s.X.copy() for m in TREES}
+        prev_search = {m: s.X.copy() for m in MODELS}
         for rho in sorted(cfg.rho):
             prev = s.feature_block(rung, rho, "rho", rho, prev)
             s.feature_search(rung, rho, prev, prev_search)
@@ -460,15 +553,24 @@ def _run_seed(cfg, paths, seed, targets, full, ss, tuning) -> pd.DataFrame:
                 hold_frames[eps] = frame
 
     # Bridge: R0/R1 at the radius R2's own MLP perturbations used (median L-inf over the flows
-    # the MLP detects), so each eps has a like-for-like R0/R1 row.
+    # the MLP detects), so each eps has a like-for-like R0/R1 row, with the same methods as R2
+    # (gradient or transfer on the full sample, search on the search sample, on every target).
     for rung in RUNGS:
+        prev_search = {m: s.X.copy() for m in MODELS}
+        prev_rho = 0.0
         for eps in sorted(hold_frames):
             f = hold_frames[eps]
             used = f.linf[f.detected_fpr001]
             if used.empty:
                 continue
             rho = float(used.median())
-            s.feature_block(rung, rho, "rho_bridge", eps, None, rho_used=rho)
+            adv = s.feature_block(rung, rho, "rho_bridge", eps, None, rho_used=rho)
+            if rho < prev_rho:
+                # The radius is not guaranteed to grow with eps. A result from a larger ball
+                # may lie outside this one, so the chain restarts from the unmodified rows.
+                prev_search = {m: s.X.copy() for m in MODELS}
+            s.feature_search(rung, rho, adv, prev_search, "rho_bridge", eps, rho_used=rho)
+            prev_rho = rho
 
     return pd.concat(s.frames, ignore_index=True)[COLUMNS]
 
@@ -482,7 +584,36 @@ def _model_hash(run_dir: Path) -> str:
     return h.hexdigest()
 
 
-def run_final(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> Path:
+def _check_tuning(cfg: EvasionConfig, tuning: dict, hashes0: dict, ignore_strength: bool):
+    """Refuse to attack test flows with stale tuning or with an attack that failed check 1."""
+    if tuning.get("fingerprint") != _tune_fingerprint(cfg, hashes0):
+        raise RuntimeError(
+            "tuning.json was made with a different config, seed-0 models or code version, so "
+            f"its attack settings may not fit this run; redo it with: {_command(cfg, 'tune')} "
+            f"(then {_command(cfg, 'final')})"
+        )
+    if not tuning.get("strength_ok", False) and not ignore_strength:
+        ref = tuning.get("strength_ref_eps", max(cfg.eps))
+        inf_rate = tuning.get("r2_gradient_inf", float("nan"))
+        ref_rate = tuning.get("r2_gradient", {}).get(str(float(ref)), float("nan"))
+        raise RuntimeError(
+            "attack-strength check failed in tuning: R2 gradient evasion on the MLP with an "
+            f"unlimited budget was {100 * inf_rate:.1f}%, against {100 * ref_rate:.1f}% at "
+            f"eps = {float(ref):g} (it may be at most {100 * STRENGTH_TOLERANCE:.0f} points "
+            "lower). The gradient attack looks too weak to trust. Strengthen it and retune, or "
+            "pass --ignore-strength (ignore_strength=True) to run the final stage anyway."
+        )
+
+
+def _read_fingerprint(fp_file: Path) -> str | None:
+    if not fp_file.exists():
+        return None
+    return json.loads(fp_file.read_text(encoding="utf-8")).get("fingerprint")
+
+
+def run_final(
+    cfg: EvasionConfig, paths: Paths, overwrite: bool = False, ignore_strength: bool = False
+) -> Path:
     out = _out_dir(cfg, paths)
     tuning_path = out / "tuning.json"
     if not tuning_path.exists():
@@ -491,40 +622,61 @@ def run_final(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> Path
 
     # The sample is defined once, against the seed-0 models, and reused for every seed.
     targets0 = _load_targets(paths, 0)
+    hashes0 = _seed_hashes(targets0)
+    _check_tuning(cfg, tuning, hashes0, ignore_strength)
     full = eligible_sample(paths, "test", cfg.per_class, cfg.sample_seed, list(targets0.values()))
     search = subsample(full, cfg.search_per_class, cfg.sample_seed)
     ss = np.flatnonzero(np.isin(full.row_id, search.row_id))
 
     parts = out / "parts"
-    hashes0 = _seed_hashes(targets0)
     cfg_fp = {k: v for k, v in asdict(cfg).items() if k != "seeds"}
     frames, hashes = [], {}
     for seed in cfg.seeds:
         part, fp_file = parts / f"seed{seed}.parquet", parts / f"seed{seed}.fp.json"
         targets = targets0 if seed == 0 else _load_targets(paths, seed)
         hashes[str(seed)] = hashes0 if seed == 0 else _seed_hashes(targets)
-        # What this seed's rows depend on: settings, tuning, its own models, and the seed-0
-        # models that define the sample. Adding a seed to ``seeds`` changes none of this.
+        # What this seed's rows depend on: settings, tuning, its own models, the seed-0
+        # models that define the sample, and the code version. Adding a seed to ``seeds``
+        # changes none of this.
         fp = _fingerprint(
-            {"config": cfg_fp, "tuning": tuning, "models": hashes[str(seed)], "sample": hashes0}
+            {
+                "config": cfg_fp,
+                "tuning": tuning,
+                "models": hashes[str(seed)],
+                "sample": hashes0,
+                "version": RECORDS_VERSION,
+            }
         )
-        if part.exists() and not overwrite:
-            have = None
-            if fp_file.exists():
-                have = json.loads(fp_file.read_text(encoding="utf-8")).get("fingerprint")
-            if have != fp:
-                raise RuntimeError(
-                    f"{part} was made with a different config, tuning or models; "
-                    "rerun with --overwrite to redo all seeds"
-                )
-            print(f"[evade] seed {seed}: finished, skipping", flush=True)
-        else:
+        have = _read_fingerprint(fp_file)
+        redo = overwrite
+        if not overwrite:
+            if part.exists() and have is not None:
+                if have != fp:
+                    raise RuntimeError(
+                        f"{part} was made with a different config, tuning, models or code "
+                        f"version; redo every seed with: {_command(cfg, 'final')}"
+                    )
+            elif part.exists() or have is not None:
+                # Half of a seed's output: a crash between writing the fingerprint and the
+                # part (or an older layout). Nothing finished can be trusted, so redo it.
+                what = "fingerprint" if part.exists() else "part"
+                print(f"[evade] seed {seed}: {what} missing, redoing this seed", flush=True)
+                redo = True
+            else:
+                redo = True
+        if redo:
             t0 = time.perf_counter()
+            # The fingerprint goes first and the old part is removed before it: a crash then
+            # leaves "fingerprint without part" (redone on resume), never an old part next to
+            # a new fingerprint, which would be silently reused.
+            part.unlink(missing_ok=True)
+            _write_text(fp_file, json.dumps({"fingerprint": fp}))
             df = _run_seed(cfg, paths, seed, targets, full, ss, tuning)
             _write_parquet(part, df)
-            _write_text(fp_file, json.dumps({"fingerprint": fp}))
             secs = time.perf_counter() - t0
             print(f"[evade] seed {seed}: {len(df)} rows ({secs:.0f}s)", flush=True)
+        else:
+            print(f"[evade] seed {seed}: finished, skipping", flush=True)
         frames.append(pd.read_parquet(part))
     records = pd.concat(frames, ignore_index=True)
     dest = out / "records.parquet"

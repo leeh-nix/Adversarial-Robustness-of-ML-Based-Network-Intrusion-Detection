@@ -15,6 +15,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--stage", choices=["tune", "final", "all"], default="all")
     parser.add_argument("--overwrite", action="store_true", help="redo tuning and all seeds")
+    parser.add_argument(
+        "--ignore-strength",
+        action="store_true",
+        help="run the final stage even though tuning's attack-strength check failed",
+    )
     args = parser.parse_args(argv)
     paths = Paths.default()
     cfg = load_evasion_config(args.config)
@@ -24,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"tuning written to {paths.evasion / cfg.name / 'tuning.json'}")
         print(f"  strength_ok={res['strength_ok']} headline={res['mlp_r2_headline']}")
     if args.stage in ("final", "all"):
-        out = run_final(cfg, paths, overwrite=args.overwrite)
+        out = run_final(cfg, paths, overwrite=args.overwrite, ignore_strength=args.ignore_strength)
         print(f"wrote {out}")
     print(f"done in {time.perf_counter() - t0:.0f}s")
     return 0
