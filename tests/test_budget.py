@@ -13,13 +13,15 @@ NAMES = [
     "total_length_of_fwd_packet",
     "fwd_packet_length_max",
     "flow_duration",
-    "fwd_iat_mean",
+    "fwd_iat_total",
 ]
 
 
 def rows(*specs):
-    """Each spec: (nf, na, bytes, fmax, duration, iat_mean)."""
-    return np.array(specs, dtype=np.float64)
+    """Each spec: (nf, na, bytes, fmax, duration, iat_mean); stored as fwd_iat_total."""
+    a = np.array(specs, dtype=np.float64)
+    a[:, 5] *= np.maximum(a[:, 0] - 1, 0)
+    return a
 
 
 def budget(X, eps):
@@ -177,3 +179,64 @@ def test_finite_nonnegative_on_all_edge_cases():
     for eps in (0.1, 0.5, 2.0, math.inf):
         u = budget(EDGE, eps).upper()
         assert torch.isfinite(u).all() and (u >= 0).all()
+
+
+def _full_rows(specs, feats):
+    """Consistent full-width rows for FlowMapper: (nf, na, bytes, duration, iat_total)."""
+    ix = {f: i for i, f in enumerate(feats)}
+    x = np.zeros((len(specs), len(feats)))
+    for r, (nf, na, bf, dur, tot) in enumerate(specs):
+        x[r, ix["total_fwd_packet"]] = nf
+        x[r, ix["fwd_act_data_pkts"]] = na
+        x[r, ix["total_length_of_fwd_packet"]] = bf
+        x[r, ix["flow_duration"]] = dur
+        x[r, ix["fwd_iat_total"]] = tot
+        x[r, ix["fwd_iat_mean"]] = tot / (nf - 1) if nf > 1 else 0
+        for n in ("max", "min", "mean"):
+            x[r, ix[f"fwd_packet_length_{n}"]] = bf / nf
+        x[r, ix["fwd_seg_size_min"]] = 32
+    return x, ix
+
+
+def test_gap_uses_iat_total_not_iat_mean():
+    # inconsistent row: fwd_iat_mean says 1, but total/(nf-1) = 20000 is what the mapper uses
+    feats = [
+        "total_fwd_packet",
+        "fwd_act_data_pkts",
+        "total_length_of_fwd_packet",
+        "fwd_packet_length_max",
+        "flow_duration",
+        "fwd_iat_total",
+        "fwd_iat_mean",
+    ]
+    X = np.array([[8, 1, 353, 300, 162984, 140000, 1.0]])
+    b = Budget(X, feats, 0.5)
+    assert b.g0.item() == pytest.approx(20000.0)
+    assert b.upper()[0, 2].item() == pytest.approx(4.0)  # 81492 / 20000 = 4.07, packets cap 4
+
+
+def test_feasible_actions_never_exceed_duration_cap_through_mapper():
+    feats = sorted(RECOMPUTED + FIXED + APPROXIMATED)
+    cap = 119_999_999
+    specs = [
+        (4, 4, 800, cap - 5000, 9000.0),  # 5000 us of room
+        (4, 4, 800, cap - 1, 9000.7),
+        (4, 4, 800, cap, 9000.0),
+        (1, 1, 100, cap - 1500, 0.0),  # single packet: default gap
+        (3, 3, 300, cap - 777_777, 123456.789),
+        (50, 50, 5000, 100_000_000, 99_999_999.5),
+        (7, 7, 700, 1_000_000, 333_333.3),
+    ]
+    x, ix = _full_rows(specs, feats)
+    mapper = FlowMapper(feats)
+    rng = np.random.default_rng(5)
+    for eps in (0.1, 0.5, 2.0, math.inf):
+        b = Budget(x, feats, eps)
+        cands = [b.upper(), random_actions(rng, len(specs)), random_actions(rng, len(specs), 1e-3)]
+        for a in cands:
+            r = b.round_feasible(a)
+            assert (b.violation(r) <= 0).all()
+            new = mapper.apply_np(x, r.numpy())
+            assert (new[:, ix["flow_duration"]] <= cap).all()
+            added = new[:, ix["flow_duration"]] - x[:, ix["flow_duration"]]
+            np.testing.assert_allclose(added, b.overhead(r)["add_time_us"].numpy(), rtol=1e-9)

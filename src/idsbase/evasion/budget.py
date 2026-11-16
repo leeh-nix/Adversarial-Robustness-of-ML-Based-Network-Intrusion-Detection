@@ -13,7 +13,7 @@ The floors exist because PortScan-like flows carry no payload and last almost no
 purely proportional budget would be zero for them.
 
 Added time follows the action mapping exactly: delay ``d`` on each of the ``n_fwd - 1`` forward
-gaps, then ``k`` extra packets each one gap ``g = fwd_iat_mean + d`` after the previous
+gaps, then ``k`` extra packets each one gap ``g = fwd_iat_total/(n_fwd-1) + d`` after the previous
 (``default_gap_us`` when the flow has a single forward packet and so no gap to copy).
 
 ``Budget`` offers three things on top of the limits:
@@ -76,15 +76,15 @@ class Budget:
         fwd_bytes = col("total_length_of_fwd_packet")
         fmax = col("fwd_packet_length_max")
         dur = col("flow_duration")
-        iat_mean = col("fwd_iat_mean")
+        iat_total = col("fwd_iat_total")
 
         inf = torch.full_like(self.nf, math.inf)
         self.has_gap = self.nf > 1
         # Gap each extra packet follows when no delay is added (spec 5.4's g at d = 0).
         self.g0 = torch.where(
             self.has_gap,
-            torch.clamp(iat_mean, min=0),
-            torch.full_like(iat_mean, cfg.default_gap_us),
+            torch.clamp(iat_total / torch.clamp(self.nf - 1, min=1), min=0),
+            torch.full_like(iat_total, cfg.default_gap_us),
         )
 
         # --- the five limits, each as a plain number per flow (inf = no limit)
