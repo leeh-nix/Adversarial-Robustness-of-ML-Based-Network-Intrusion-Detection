@@ -56,6 +56,8 @@ RUNGS = ("r0", "r1")
 ZERO_ACTION = np.array([0.0, 0.0, 0.0, 1.0])
 # Doubling PGD steps and restarts must buy more than this much evasion to be adopted.
 TUNE_GAIN = 0.02
+# eps = inf may fall this far short of the largest eps (restart noise) before the attack is weak.
+STRENGTH_TOLERANCE = 0.02
 
 COLUMNS = [
     "row_id", "cls", "model", "seed", "rung", "method", "budget_kind", "budget", "variant",
@@ -158,7 +160,7 @@ def _better_actions(score, mapper: FlowMapper, X: np.ndarray, a: np.ndarray, b: 
 def _check_valid(mapper, X, A, features, row_id, label) -> np.ndarray:
     """Edited rows of the final integer actions; a rule violation is a hard error."""
     adv = mapper.apply_np(X, A)
-    touched = (A[:, :3] != 0).any(axis=1)  # untouched rows equal the input exactly
+    touched = (adv != X).any(axis=1)  # rows the actions really changed
     if touched.any():
         bad = flow_violations(adv[touched], features)
         hits = {rule: row_id[touched][v].tolist() for rule, v in bad.items() if v.any()}
@@ -175,9 +177,40 @@ def _doubled(c: PGDConfig) -> PGDConfig:
     return PGDConfig(steps=2 * c.steps, restarts=2 * c.restarts, step_frac=c.step_frac)
 
 
-def run_tune(cfg: EvasionConfig, paths: Paths) -> dict:
-    """Fix attack settings on validation flows with the seed-0 models; write tuning.json."""
+def _fingerprint(obj) -> str:
+    """Short stable hash of a JSON-able object (used to tell whether outputs still match)."""
+    text = json.dumps(obj, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _seed_hashes(targets: dict[str, Target]) -> dict[str, str]:
+    return {m: _model_hash(t.run_dir) for m, t in targets.items()}
+
+
+def _tune_fingerprint(cfg: EvasionConfig, seed0_hashes: dict[str, str]) -> str:
+    """Config fields that change what tuning computes, plus the seed-0 models it used."""
+    keys = ("tune_per_class", "sample_seed", "eps", "queries", "pgd", "budget")
+    return _fingerprint({"config": {k: getattr(cfg, k) for k in keys}, "models": seed0_hashes})
+
+
+def run_tune(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> dict:
+    """Fix attack settings on validation flows with the seed-0 models; write tuning.json.
+
+    A finished tuning.json is reused when it was made with the same settings and models;
+    otherwise this refuses (``overwrite`` redoes it).
+    """
     targets = _load_targets(paths, 0)
+    fp = _tune_fingerprint(cfg, _seed_hashes(targets))
+    path = _out_dir(cfg, paths) / "tuning.json"
+    if path.exists() and not overwrite:
+        done = json.loads(path.read_text(encoding="utf-8"))
+        if done.get("fingerprint") != fp:
+            raise RuntimeError(
+                f"{path} was made with a different config or seed-0 models; "
+                "rerun with --overwrite to redo tuning (and then the final stage)"
+            )
+        print("[evade] tuning.json is current, skipping tuning", flush=True)
+        return done
     mlp = targets["mlp"]
     feats = mlp.features
     val = eligible_sample(paths, "val", cfg.tune_per_class, cfg.sample_seed, list(targets.values()))
@@ -186,7 +219,7 @@ def run_tune(cfg: EvasionConfig, paths: Paths) -> dict:
     box = train_box(paths, feats)
     mapper = FlowMapper(feats, "hold")
     base = cfg.pgd_config()
-    out: dict = {"n_tuning_flows": len(X), "pgd_base": asdict(base)}
+    out: dict = {"fingerprint": fp, "n_tuning_flows": len(X), "pgd_base": asdict(base)}
 
     def r2(eps, pgd_cfg, init=None):
         A = pgd_actions(mlp.model, mapper, X, Budget(X, feats, eps, bcfg), pgd_cfg, 0, init)
@@ -227,12 +260,17 @@ def run_tune(cfg: EvasionConfig, paths: Paths) -> dict:
     ref = str(float(eps_list[-1]))
     out.update(r2_gradient=grad, r2_score=score_based)
 
-    # 2. Strength check: no budget limit (only the physical ones) must not be weaker than ref.
-    _, inf_rate = r2(math.inf, chosen_a, prev_g)
+    # 2. Strength check: with no budget limit (only the physical ones) the attack must not be
+    # clearly weaker than at the largest eps. It runs from scratch (init=None): starting from the
+    # eps result would make the comparison true by construction and hide a weak attack.
+    _, inf_rate = r2(math.inf, chosen_a)
+    _, inf_chained = r2(math.inf, chosen_a, prev_g)
     out.update(
         r2_gradient_inf=inf_rate,
+        r2_gradient_inf_chained=inf_chained,
+        strength_tolerance=STRENGTH_TOLERANCE,
         strength_ref_eps=float(eps_list[-1]),
-        strength_ok=bool(inf_rate >= grad[ref]),
+        strength_ok=bool(inf_rate >= grad[ref] - STRENGTH_TOLERANCE),
         mlp_r2_headline="gradient" if grad[ref] >= score_based[ref] else "score",
         mlp_r2_headline_rate=max(grad[ref], score_based[ref]),
     )
@@ -458,23 +496,38 @@ def run_final(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> Path
     ss = np.flatnonzero(np.isin(full.row_id, search.row_id))
 
     parts = out / "parts"
+    hashes0 = _seed_hashes(targets0)
+    cfg_fp = {k: v for k, v in asdict(cfg).items() if k != "seeds"}
     frames, hashes = [], {}
     for seed in cfg.seeds:
-        part = parts / f"seed{seed}.parquet"
+        part, fp_file = parts / f"seed{seed}.parquet", parts / f"seed{seed}.fp.json"
         targets = targets0 if seed == 0 else _load_targets(paths, seed)
-        hashes[str(seed)] = {m: _model_hash(t.run_dir) for m, t in targets.items()}
+        hashes[str(seed)] = hashes0 if seed == 0 else _seed_hashes(targets)
+        # What this seed's rows depend on: settings, tuning, its own models, and the seed-0
+        # models that define the sample. Adding a seed to ``seeds`` changes none of this.
+        fp = _fingerprint(
+            {"config": cfg_fp, "tuning": tuning, "models": hashes[str(seed)], "sample": hashes0}
+        )
         if part.exists() and not overwrite:
+            have = None
+            if fp_file.exists():
+                have = json.loads(fp_file.read_text(encoding="utf-8")).get("fingerprint")
+            if have != fp:
+                raise RuntimeError(
+                    f"{part} was made with a different config, tuning or models; "
+                    "rerun with --overwrite to redo all seeds"
+                )
             print(f"[evade] seed {seed}: finished, skipping", flush=True)
         else:
             t0 = time.perf_counter()
             df = _run_seed(cfg, paths, seed, targets, full, ss, tuning)
             _write_parquet(part, df)
+            _write_text(fp_file, json.dumps({"fingerprint": fp}))
             secs = time.perf_counter() - t0
             print(f"[evade] seed {seed}: {len(df)} rows ({secs:.0f}s)", flush=True)
         frames.append(pd.read_parquet(part))
     records = pd.concat(frames, ignore_index=True)
     dest = out / "records.parquet"
-    _write_parquet(dest, records)
 
     seen = records[records["sample"] == "full"].drop_duplicates(["seed", "model", "row_id"])
     undetected: dict[str, dict[str, int]] = {}
@@ -493,5 +546,11 @@ def run_final(cfg: EvasionConfig, paths: Paths, overwrite: bool = False) -> Path
         },
         "undetected": undetected,
     }
-    _write_text(out / "meta.json", json.dumps(meta, indent=2))
+    # Stage both files, then rename meta first and records last: a crash can leave meta without
+    # records (a rerun fixes that) but never records without the meta that describes them.
+    meta_tmp, rec_tmp = out / "meta.json.tmp", out / "records.parquet.tmp"
+    meta_tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    records.to_parquet(rec_tmp, index=False)
+    _replace(meta_tmp, out / "meta.json")
+    _replace(rec_tmp, dest)
     return dest

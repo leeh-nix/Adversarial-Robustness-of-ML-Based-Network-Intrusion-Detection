@@ -78,7 +78,9 @@ def test_tune_writes_chosen_settings(env):
     assert isinstance(on_disk["strength_ok"], bool)
     assert on_disk["mlp_r2_headline"] in ("gradient", "score")
     assert set(on_disk["r2_gradient"]) == set(on_disk["r2_score"]) == {"0.1", "2.0"}
-    assert on_disk["r2_gradient_inf"] >= on_disk["r2_gradient"]["2.0"] or not on_disk["strength_ok"]
+    tol, ref = on_disk["strength_tolerance"], on_disk["r2_gradient"]["2.0"]
+    assert on_disk["strength_ok"] == (on_disk["r2_gradient_inf"] >= ref - tol)
+    assert "r2_gradient_inf_chained" in on_disk
 
 
 def test_load_shipped_configs():
@@ -252,3 +254,67 @@ def test_meta_has_provenance(done):
     assert set(meta["model_hashes"]["0"]) == {"mlp", "xgb", "rf"}
     assert meta["sample_sizes"]["full"]["dos_hulk"] <= cfg.per_class
     assert math.isfinite(meta["tuning"]["mlp_r2_headline_rate"])
+
+
+def small_cfg(**kw) -> EvasionConfig:
+    return tiny_cfg(variants=["hold"], rho=[0.1], eps=[0.1], **kw)
+
+
+def test_strength_check_is_unchained(env, monkeypatch):
+    real = evrun.pgd_actions
+    chained_inf_calls = []
+    last = {"zero": False}
+
+    def spy(mlp, mapper, X, budget, cfg, seed, init=None):
+        if math.isinf(budget.eps) and init is None:
+            last["zero"] = True
+            return np.tile([0.0, 0.0, 0.0, 1.0], (len(X), 1))  # a useless attack
+        last["zero"] = False
+        if math.isinf(budget.eps):
+            chained_inf_calls.append(init)
+        return real(mlp, mapper, X, budget, cfg, seed, init)
+
+    monkeypatch.setattr(evrun, "pgd_actions", spy)
+    # The toy MLP evades nothing, so fake the rate: strong (0.9) unless the attack did nothing.
+    monkeypatch.setattr(evrun, "_rate", lambda t, X: 0.0 if last["zero"] else 0.9)
+    res = run_tune(tiny_cfg(), env)
+    # The unchained eps=inf run decides: a useless attack there must fail the check.
+    assert res["r2_gradient_inf"] == 0.0
+    assert res["strength_ok"] is False
+    assert len(chained_inf_calls) == 1  # the chained rate is still recorded, under its own key
+    assert res["r2_gradient_inf_chained"] == 0.9
+
+
+def test_resume_refuses_after_config_change(env):
+    run_tune(small_cfg(), env)
+    run_final(small_cfg(), env)
+    with pytest.raises(RuntimeError, match="--overwrite"):
+        run_final(small_cfg(queries=21), env)
+    with pytest.raises(RuntimeError, match="--overwrite"):
+        run_tune(small_cfg(queries=21), env)
+
+
+def test_stage_all_twice_skips_work_and_overwrite_redoes_both(env):
+    cfg = small_cfg()
+    tuning = env.evasion / "t" / "tuning.json"
+    part = env.evasion / "t" / "parts" / "seed0.parquet"
+
+    def stage_all(**kw):
+        run_tune(cfg, env, **kw)
+        run_final(cfg, env, **kw)
+
+    stage_all()
+    t1, p1, text = tuning.stat().st_mtime_ns, part.stat().st_mtime_ns, tuning.read_text()
+    stage_all()
+    assert tuning.stat().st_mtime_ns == t1 and tuning.read_text() == text
+    assert part.stat().st_mtime_ns == p1
+    stage_all(overwrite=True)
+    assert tuning.stat().st_mtime_ns > t1 and part.stat().st_mtime_ns > p1
+
+
+def test_adding_a_seed_does_not_invalidate_finished_seed(env):
+    run_tune(small_cfg(), env)
+    run_final(small_cfg(), env)
+    # Seed 0 passes its fingerprint check; the run then stops because seed 1 has no trained run.
+    with pytest.raises(FileNotFoundError, match="seed1"):
+        run_final(small_cfg(seeds=[0, 1]), env)

@@ -14,13 +14,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--stage", choices=["tune", "final", "all"], default="all")
-    parser.add_argument("--overwrite", action="store_true", help="redo seeds already finished")
+    parser.add_argument("--overwrite", action="store_true", help="redo tuning and all seeds")
     args = parser.parse_args(argv)
     paths = Paths.default()
     cfg = load_evasion_config(args.config)
     t0 = time.perf_counter()
     if args.stage in ("tune", "all"):
-        res = run_tune(cfg, paths)
+        res = run_tune(cfg, paths, overwrite=args.overwrite)
         print(f"tuning written to {paths.evasion / cfg.name / 'tuning.json'}")
         print(f"  strength_ok={res['strength_ok']} headline={res['mlp_r2_headline']}")
     if args.stage in ("final", "all"):
