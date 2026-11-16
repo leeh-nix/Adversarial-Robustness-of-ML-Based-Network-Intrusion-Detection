@@ -106,27 +106,17 @@ def _random_actions(rng, n, scale=1.0):
     ).astype(np.float64)
 
 
-# Spec 5.4 lists fwd_iat_max <= flow_iat_max among the ordering rules, but it is not a property
-# of real flows: a forward gap often spans several reply packets, so it is longer than every
-# single flow gap (about half the real attack rows, most simulated ones). For this one rule we
-# assert the mapping never creates a new violation; every other rule must hold outright.
-INPUT_DEPENDENT = ("fwd_iat_max_le_flow_iat_max",)
+def _violations(X: np.ndarray) -> dict[str, int]:
+    """Rules broken by any row, with how many rows break them."""
+    return {r: int(v.sum()) for r, v in flow_violations(X, FEATS).items() if v.any()}
 
 
-def _new_violations(inp: np.ndarray, out: np.ndarray) -> dict[str, int]:
-    before, after = flow_violations(inp, FEATS), flow_violations(out, FEATS)
-    bad = {}
-    for rule, v in after.items():
-        new = v & ~before[rule] if rule in INPUT_DEPENDENT else v
-        if new.any():
-            bad[rule] = int(new.sum())
-    return bad
-
-
-def test_simulated_inputs_obey_every_rule_but_the_input_dependent_one(flows):
-    v = flow_violations(flows, FEATS)
-    assert not {r: int(b.sum()) for r, b in v.items() if b.any() and r not in INPUT_DEPENDENT}
-    assert v["fwd_iat_max_le_flow_iat_max"].any()  # the rule really is broken by real-like flows
+def test_simulated_inputs_obey_every_rule(flows):
+    assert not _violations(flows)
+    # fwd_iat_max <= flow_iat_max is deliberately not a rule: a forward gap that spans reply
+    # packets is longer than every single flow gap, and the simulated flows do have such rows.
+    assert (flows[:, IX["fwd_iat_max"]] > flows[:, IX["flow_iat_max"]]).any()
+    assert "fwd_iat_max_le_flow_iat_max" not in flow_violations(flows, FEATS)
 
 
 def test_outputs_break_no_rule(flows):
@@ -135,7 +125,7 @@ def test_outputs_break_no_rule(flows):
         mapper = FlowMapper(FEATS, variant=variant)
         for scale in (0.01, 1.0, 50.0):  # small, in-range and very large actions
             out = mapper.apply_np(flows, _random_actions(rng, 64, scale))
-            bad = _new_violations(flows, out)
+            bad = _violations(out)
             assert not bad, (variant, scale, bad)
 
 
@@ -144,10 +134,12 @@ def test_flow_violations_catches_broken_rows(flows):
     broken[0, IX["fwd_packet_length_mean"]] += 5.0
     broken[1, IX["flow_iat_max"]] = 2 * broken[1, IX["flow_duration"]] + 10.0
     broken[2, IX["total_fwd_packet"]] = -1.0
+    broken[3, IX["fwd_iat_max"]] = 2 * broken[3, IX["flow_duration"]] + 10.0
     v = flow_violations(broken, FEATS)
     assert v["fwd_packet_length_mean"][0]
     assert v["flow_iat_max_le_flow_duration"][1]
     assert v["nonnegative"][2]
+    assert v["fwd_iat_max_le_flow_duration"][3]
 
 
 def test_single_forward_packet_delay_is_noop():
@@ -214,19 +206,25 @@ def test_stretch_differs_from_hold_only_in_named_features(flows):
     )
 
 
-def test_hold_clamps_flow_iat_max(flows):
-    a = np.tile([0, 5e6, 0, 1], (64, 1)).astype(np.float64)
-    out = FlowMapper(FEATS).apply_np(flows, a)
-    fim, fwd = out[:, IX["flow_iat_max"]], out[:, IX["fwd_iat_max"]]
-    x_fim, x_fwd = flows[:, IX["flow_iat_max"]], flows[:, IX["fwd_iat_max"]]
-    assert (fim >= out[:, IX["flow_iat_mean"]]).all()
-    ok = x_fwd <= x_fim
-    assert ok.any() and (~ok).any()
-    # Rows that satisfied fwd_iat_max <= flow_iat_max still do (the spec's clamp) ...
-    assert (fim[ok] >= fwd[ok]).all()
-    # ... and on the others the existing excess is not allowed to grow.
-    assert (fwd[~ok] - fim[~ok] <= x_fwd[~ok] - x_fim[~ok] + 1e-6).all()
-    assert (fim > x_fim).any()
+@pytest.mark.parametrize("variant", ["hold", "stretch"])
+@pytest.mark.parametrize("action", [(0, 5e6, 0, 1), (0, 0, 20, 1), (0, 5e6, 20, 1460)])
+def test_clamp_keeps_flow_iat_max_above_mean(flows, variant, action):
+    # Large delays or many extra packets raise flow_iat_mean; the held (or stretched)
+    # flow_iat_max is clamped up to it, and that clamp must actually bite on some rows.
+    mapper = FlowMapper(FEATS, variant=variant)
+    out = mapper.apply_np(flows, np.tile(action, (64, 1)).astype(np.float64))
+    fim, mean = out[:, IX["flow_iat_max"]], out[:, IX["flow_iat_mean"]]
+    assert (fim >= mean).all()
+    unclamped = flows[:, IX["flow_iat_max"]]
+    if variant == "stretch":
+        unclamped = unclamped + np.where(flows[:, IX["total_fwd_packet"]] > 1, action[1], 0.0)
+    assert (fim == mean)[fim > unclamped].all()
+    if variant == "hold" or action[2] > 0:
+        # (A pure delay under stretch never needs the clamp: flow_iat_max grows by d while
+        # flow_iat_mean grows by less than d.)
+        assert (fim > unclamped).any()
+    # Every other row keeps its (held or stretched) value exactly.
+    np.testing.assert_array_equal(fim[fim <= unclamped], unclamped[fim <= unclamped])
 
 
 @pytest.mark.skipif(
@@ -239,13 +237,12 @@ def test_real_attack_rows_stay_valid():
     df = table.to_pandas()
     attacks = df[df["y_binary"] == 1]
     rows = attacks.sample(n=5000, random_state=0)[FEATS].to_numpy(dtype=np.float64)
-    v = flow_violations(rows, FEATS)
-    assert not {r: int(b.sum()) for r, b in v.items() if b.any() and r not in INPUT_DEPENDENT}
+    assert not _violations(rows)  # the real inputs obey every rule
     rng = np.random.default_rng(9)
     for variant in ("hold", "stretch"):
         mapper = FlowMapper(FEATS, variant=variant)
         assert np.array_equal(mapper.apply_np(rows, np.zeros((5000, 4))), rows)
         out = mapper.apply_np(rows, _random_actions(rng, 5000))
         assert np.isfinite(out).all()
-        bad = _new_violations(rows, out)
+        bad = _violations(out)
         assert not bad, (variant, bad)

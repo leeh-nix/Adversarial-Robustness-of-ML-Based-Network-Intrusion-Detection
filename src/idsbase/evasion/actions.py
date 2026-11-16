@@ -183,13 +183,8 @@ class FlowMapper:
     features: ``hold`` keeps them, ``stretch`` also lengthens ``flow_iat_max``, ``bwd_iat_max``
     and ``bwd_iat_total`` (with ``bwd_iat_mean``) by the added delay.
 
-    Ordering clamp (both variants): ``flow_iat_max`` is raised to at least the new
-    ``flow_iat_mean`` and to at least the new ``fwd_iat_max``. Real flows often have
-    ``fwd_iat_max > flow_iat_max`` (a forward gap spans several packets of the reply), so the
-    second part is applied in a form that never makes the existing excess larger: on rows
-    where ``fwd_iat_max <= flow_iat_max`` in the input it is exactly the spec's clamp; on the
-    other rows ``flow_iat_max`` grows by as much as ``fwd_iat_max`` did. Both are no-ops at
-    zero actions.
+    Ordering clamp (both variants, in ``stretch`` after ``flow_iat_max += d``):
+    ``flow_iat_max = max(flow_iat_max, new flow_iat_mean)``. It is a no-op at zero actions.
     """
 
     def __init__(self, features: list[str], variant: Literal["hold", "stretch"] = "hold"):
@@ -384,19 +379,10 @@ class FlowMapper:
             new["bwd_iat_mean"] = c("bwd_iat_mean") + _div(bwd_add, nb - 1)
             new["bwd_iat_max"] = c("bwd_iat_max") + torch.where(many_bwd, d, torch.zeros_like(d))
 
-        # Ordering clamp. ``fwd_reach`` is the new fwd_iat_max on rows that already satisfied
-        # fwd_iat_max <= flow_iat_max; elsewhere it is flow_iat_max plus the growth of
-        # fwd_iat_max, so the pre-existing excess is kept but never made larger. At zero
-        # actions both forms are <= the input flow_iat_max, so the max returns it unchanged.
-        x_fwd_max, x_flow_max = c("fwd_iat_max"), c("flow_iat_max")
-        fwd_reach = torch.where(
-            x_fwd_max <= x_flow_max,
-            new["fwd_iat_max"],
-            x_flow_max + (new["fwd_iat_max"] - x_fwd_max),
-        )
-        new["flow_iat_max"] = torch.maximum(
-            torch.maximum(flow_iat_max, fwd_reach), new["flow_iat_mean"]
-        )
+        # Ordering clamp (spec 5.4): extra packets and delay raise flow_iat_mean, and a held
+        # (or stretched) flow_iat_max must never fall below it. At zero actions the input
+        # already has max >= mean, so this returns the input value unchanged.
+        new["flow_iat_max"] = torch.maximum(flow_iat_max, new["flow_iat_mean"])
 
         for name, val in new.items():
             cols[self._ix[name]] = val
@@ -510,7 +496,9 @@ def flow_violations(
     }.items():
         rules[f"{group}_min_le_mean"] = gt(c(lo), c(mid))
         rules[f"{group}_mean_le_max"] = gt(c(mid), c(hi))
-    rules["fwd_iat_max_le_flow_iat_max"] = gt(c("fwd_iat_max"), c("flow_iat_max"))
+    # fwd_iat_max <= flow_iat_max is deliberately not a rule: a forward gap that spans reply
+    # packets is longer than every single flow gap (about half the real attack rows).
+    rules["fwd_iat_max_le_flow_duration"] = gt(c("fwd_iat_max"), dur)
     rules["flow_iat_max_le_flow_duration"] = gt(c("flow_iat_max"), dur)
     rules["fwd_iat_total_le_flow_duration"] = gt(c("fwd_iat_total"), dur)
     rules["nonnegative"] = (X[:, [ix[f] for f in _NONNEGATIVE]] < 0).any(axis=1)
