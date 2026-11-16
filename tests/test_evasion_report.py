@@ -9,9 +9,12 @@ from idsbase.evasion.report import (
     build_evasion_report,
     evasion_bridge,
     evasion_headline,
+    evasion_matched,
     evasion_rates,
     evasion_variants,
     headline_reading,
+    on_search_sample,
+    out_of_box_shares,
 )
 
 N = 10  # flows per class in the hand-built frames
@@ -325,6 +328,127 @@ def test_report_works_with_one_seed(tmp_path):
     build_evasion_report(paths, "t")
     md = (paths.tables / "evasion_headline.md").read_text(encoding="utf-8")
     assert "± n/a" in md and "± 0.0000" not in md and "NaN" not in md
+
+
+def _two_samples():
+    """PGD on 20 flows (the first 10 also form the search sample), search on those 10.
+
+    PGD evades flows 10-19 only (the ones outside the search sample): 50% on the full sample,
+    0% on the search sample. Search evades 3 of its 10.
+    """
+    rows = []
+    for i in range(20):
+        r = _rows("mlp", 0, "r2", "pgd", "eps", 2.0, "hold", "bot", int(i >= 10), n_detected=1)
+        r[0]["row_id"] = i
+        rows += r
+    rows += _rows("mlp", 0, "r2", "search", "eps", 2.0, "hold", "bot", 3)
+    return _frame(rows)
+
+
+def test_on_search_sample_keeps_only_search_flows_per_seed():
+    rec = _two_samples()
+    other = rec.assign(seed=1)
+    other = other[other["sample"] == "full"]  # seed 1 has no search rows: kept as it is
+    out = on_search_sample(pd.concat([rec, other], ignore_index=True))
+    s0 = out[out["seed"] == 0]
+    assert set(s0.row_id) == set(range(10)) and (s0["sample"] == "search").all()
+    assert len(out[out["seed"] == 1]) == 20
+
+
+def test_best_flag_compares_methods_on_the_same_flows():
+    rec = _two_samples()
+    head = evasion_headline(evasion_rates(on_search_sample(rec)), evasion_rates(rec))
+    pgd = head[head["method"] == "pgd"].iloc[0]
+    search = head[head["method"] == "search"].iloc[0]
+    # On the full sample pgd (50%) would beat search (30%); on the common flows it is 0%.
+    assert pgd["mean"] == 0.0 and abs(pgd["full_mean"] - 0.5) < 1e-12
+    assert pgd["full_n_detected"] == 20 and np.isnan(search["full_mean"])
+    assert search["best"] and not pgd["best"]
+    assert (head["sample"] == "search").all()
+
+
+def _bridge_records(with_search: bool):
+    """R2 (pgd 3/10, search 8/10) and R0/R1 bridge (pgd 6/10, search 9/10) on one model."""
+    rows = []
+    for rung in ("r0", "r1"):
+        rows += _rows("mlp", 0, rung, "pgd", "rho", 2.0, "na", "bot", 6)
+        rows += _rows("mlp", 0, rung, "pgd", "rho_bridge", 2.0, "na", "bot", 6)
+        if with_search:
+            rows += _rows("mlp", 0, rung, "search", "rho", 2.0, "na", "bot", 9)
+            rows += _rows("mlp", 0, rung, "search", "rho_bridge", 2.0, "na", "bot", 9)
+    rows += _rows("mlp", 0, "r2", "pgd", "eps", 2.0, "hold", "bot", 3)
+    rows += _rows("mlp", 0, "r2", "search", "eps", 2.0, "hold", "bot", 8)
+    return _frame(rows)
+
+
+def test_matched_size_is_best_versus_best_over_the_same_methods():
+    # R2 best is search (80%); R0/R1 best is search (90%): R2 lower.
+    text = _reading(_bridge_records(with_search=True))
+    assert "against R0, R2 evaded fewer flows for 1 of 1 models" in text
+    assert "best method per rung" in text and "1 seed" in text and "10 detected flows" in text
+    assert "only the methods" not in text
+
+
+def test_matched_size_falls_back_to_shared_methods():
+    # Without bridge search rows only pgd is shared: R2 pgd 30% against R0 pgd 60%. Search
+    # (80%) must not be compared with R0's pgd.
+    text = _reading(_bridge_records(with_search=False))
+    assert "against R0, R2 evaded fewer flows for 1 of 1 models" in text
+    assert "only the methods all three rungs share" in text and "pgd" in text
+
+
+def test_matched_table_shows_methods_side_by_side():
+    rec = _bridge_records(with_search=True)
+    m = evasion_matched(evasion_bridge(rec, evasion_rates(rec)))
+    r0 = m[m["rung"] == "r0"].iloc[0]
+    assert abs(r0["pgd_mean"] - 0.6) < 1e-12 and abs(r0["search_mean"] - 0.9) < 1e-12
+    assert r0["best_method"] == "search"
+    r2 = m[m["rung"] == "r2"].iloc[0]
+    assert abs(r2["pgd_mean"] - 0.3) < 1e-12 and r2["best_method"] == "search"
+
+
+def test_out_of_box_share_per_budget():
+    rec = _two_samples().assign(out_of_box=False)
+    rec.loc[rec.index[:4], "out_of_box"] = True
+    assert out_of_box_shares(rec) == {2.0: 4 / len(rec)}
+    assert out_of_box_shares(rec.drop(columns="out_of_box")) == {}
+
+
+def test_report_text_states_samples_strength_and_limits(tmp_path):
+    paths = Paths(tmp_path)
+    rec = _full_records().assign(out_of_box=False)
+    _write_run(paths, "t", rec)
+    tfile = paths.evasion / "t" / "tuning.json"
+    tuning = json.loads(tfile.read_text())
+    tuning.update(
+        strength_ok=False,
+        strength_ref_eps=2.0,
+        r2_gradient_inf=0.5,
+        r2_score={"0.1": 0.2, "2.0": 0.75},
+        r2_score_unseeded={"0.1": 0.05, "2.0": 0.4},
+    )
+    tfile.write_text(json.dumps(tuning))
+    build_evasion_report(paths, "t")
+    text = (tmp_path / "results" / "EVASION.md").read_text(encoding="utf-8")
+    assert "four real-world knobs" in text
+    assert "strength check FAILED" in text and "50.0%" in text and "70.0%" in text
+    assert "r2_score_unseeded" in text and "started from nothing" in text
+    assert "started from the gradient or transfer result" in text
+    assert "not a strict superset" in text and "outside the training range" in text
+    assert "never attacked" in text  # max-F1 note on seeds 1 and 2
+    assert "did not detect" in text and "transfer failures" in text
+    assert "search sample" in (paths.tables / "evasion_headline.md").read_text(encoding="utf-8")
+    assert (paths.tables / "evasion_matched.csv").exists()
+
+
+def test_report_says_when_strength_check_passed(tmp_path):
+    paths = Paths(tmp_path)
+    _write_run(paths, "t", _full_records())
+    build_evasion_report(paths, "t")
+    text = (tmp_path / "results" / "EVASION.md").read_text(encoding="utf-8")
+    assert "strength check passed" in text.lower()
+    # records without the out_of_box column: the share is skipped, nothing breaks
+    assert "share of R2 rows outside the training range was not recorded" in text
 
 
 def test_reading_survives_missing_data():

@@ -88,6 +88,27 @@ def evasion_rates(records: pd.DataFrame, threshold: str = "fpr001") -> pd.DataFr
     return _sorted(out)
 
 
+def on_search_sample(records: pd.DataFrame) -> pd.DataFrame:
+    """Records restricted, per seed, to the flows of that seed's search sample.
+
+    Gradient and transfer attacks run on the full sample, score-based search on a smaller
+    subsample with a different class mix (the big classes are capped harder). A comparison
+    across methods is only fair on the same flows, so every cross-method number in the report
+    uses this: each seed's rows whose ``row_id`` appears in a ``sample == "search"`` row of that
+    seed, all relabelled ``sample = "search"``. A seed without search rows is kept whole.
+    """
+    if records.empty:
+        return records
+    parts = []
+    for _, g in records.groupby("seed", sort=False):
+        ids = g.loc[g["sample"] == "search", "row_id"].unique()
+        if len(ids) == 0:
+            parts.append(g)
+            continue
+        parts.append(g[g["row_id"].isin(ids)].assign(sample="search"))
+    return pd.concat(parts, ignore_index=True)
+
+
 def _sorted(df: pd.DataFrame) -> pd.DataFrame:
     """Stable, readable row order: model, class (data order), rung, method, budget."""
     order = {
@@ -123,8 +144,14 @@ def _best_rows(df: pd.DataFrame, group: list[str]) -> pd.DataFrame:
     return best.set_index("_orig").rename_axis(df.index.name)
 
 
-def evasion_headline(rates: pd.DataFrame) -> pd.DataFrame:
-    """Pooled hold-variant rates; ``best`` marks the strongest method per model/rung/budget."""
+def evasion_headline(rates: pd.DataFrame, full_rates: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Pooled hold-variant rates; ``best`` marks the strongest method per model/rung/budget.
+
+    ``rates`` should come from ``on_search_sample`` records, so that ``best`` compares methods
+    on the same flows. ``full_rates`` (rates of all records) adds ``full_mean``, ``full_std``
+    and ``full_n_detected``: the gradient and transfer rates on the full sample, the
+    larger-sample estimate for those methods (NaN for search, which only runs on the subsample).
+    """
     h = _pooled_hold(rates)
     h = h[h["budget_kind"] != "rho_bridge"]
     h = _sorted(h).drop(columns=["cls", "variant"])
@@ -132,7 +159,15 @@ def evasion_headline(rates: pd.DataFrame) -> pd.DataFrame:
     best = _best_rows(h, group)
     h["best"] = False
     h.loc[best.index, "best"] = True
-    return h.reset_index(drop=True)
+    h = h.reset_index(drop=True)
+    if full_rates is not None:
+        f = _pooled_hold(full_rates)
+        f = f[(f["budget_kind"] != "rho_bridge") & (f["sample"] == "full")]
+        f = f[[*group, "method", "mean", "std", "n_detected"]].rename(
+            columns={"mean": "full_mean", "std": "full_std", "n_detected": "full_n_detected"}
+        )
+        h = h.merge(f, on=[*group, "method"], how="left")
+    return h
 
 
 def evasion_by_class(rates: pd.DataFrame, headline: pd.DataFrame) -> pd.DataFrame:
@@ -256,6 +291,73 @@ def evasion_bridge(records: pd.DataFrame, rates: pd.DataFrame, threshold: str = 
     return out[cols].sort_values(["eps"], kind="stable").reset_index(drop=True)
 
 
+def _shared_methods(sub: pd.DataFrame) -> list[str]:
+    """Methods every rung present in ``sub`` (one model, one eps) has a rate for, METHODS order.
+
+    R0/R1 at matched size have gradient (or transfer) and search, like R2, in current runs;
+    older runs have no R0/R1 search at matched size, and then only the shared methods count.
+    """
+    d = sub.dropna(subset=["mean"])
+    sets = [set(g["method"]) for _, g in d.groupby("rung")]
+    shared = set.intersection(*sets) if sets else set()
+    return [m for m in METHODS if m in shared]
+
+
+def _shared_best(sub: pd.DataFrame) -> pd.DataFrame:
+    """Best row per (model, rung) of one eps, over the methods shared by all rungs of a model."""
+    parts = []
+    for _, g in sub.groupby("model", sort=False):
+        shared = _shared_methods(g)
+        parts.append(_best_rows(g[g["method"].isin(shared)], ["model", "rung"]))
+    return pd.concat(parts) if parts else sub.iloc[0:0]
+
+
+def evasion_matched(bridge: pd.DataFrame) -> pd.DataFrame:
+    """The matched-size table with the methods side by side: one row per eps, model and rung.
+
+    ``<method>_mean`` / ``<method>_std`` are the rates of each method; ``best_method`` is the
+    strongest of the methods all three rungs share for that model (so best-versus-best compares
+    like with like), and ``rho_used`` the R0/R1 radius.
+    """
+    cols = ["eps", "model", "rung", "rho_used"]
+    if bridge is None or bridge.empty:
+        return pd.DataFrame(columns=[*cols, "best_method"])
+    keys = ["eps", "model", "rung"]
+    out = bridge.groupby(keys, as_index=False, sort=False).agg(rho_used=("rho_used", "median"))
+    for m in METHODS:
+        sub = bridge[bridge["method"] == m]
+        if sub.empty:
+            continue
+        piece = sub[[*keys, "mean", "std"]].rename(columns={"mean": f"{m}_mean", "std": f"{m}_std"})
+        out = out.merge(piece, on=keys, how="left")
+    best = []
+    for eps, g in bridge.groupby("eps", sort=False):
+        b = _shared_best(g)
+        best += [(eps, r.model, r.rung, r.method) for r in b.itertuples()]
+    best_df = pd.DataFrame(best, columns=[*keys, "best_method"])
+    out = out.merge(best_df, on=keys, how="left")
+    out = _sorted(out.rename(columns={"eps": "budget"})).rename(columns={"budget": "eps"})
+    return out.sort_values("eps", kind="stable").reset_index(drop=True)
+
+
+def out_of_box_shares(records: pd.DataFrame, threshold: str = "fpr001") -> dict[float, float]:
+    """Share of attacked R2 ``hold`` rows (all targets and methods) outside the training range.
+
+    R0/R1 results are clipped to the training ``[min, max]`` box and R2 rows are not (they come
+    from the flow mapping), so this says how often R2 used values no model saw in training.
+    Empty when the records have no ``out_of_box`` column (runs made before it existed).
+    """
+    if "out_of_box" not in records:
+        return {}
+    r2 = records[
+        (records["rung"] == "r2")
+        & (records["variant"] == "hold")
+        & records[f"detected_{threshold}"].astype(bool)
+    ]
+    shares = r2.groupby("budget")["out_of_box"].mean()
+    return {float(b): float(v) for b, v in shares.items()}
+
+
 def evasion_overhead(records: pd.DataFrame, threshold: str = "fpr001") -> pd.DataFrame:
     """What successful R2 evasions cost, and which knob did the work (seeds pooled).
 
@@ -296,12 +398,21 @@ TUNING_MEANING = {
     "pgd_base": "starting gradient-attack settings (steps, restarts, step size)",
     "r2_eps2_base_rate": "R2 evasion on validation flows at the largest eps, starting settings",
     "r2_eps2_doubled_rate": "same, with steps and restarts doubled",
-    "r0_rho05_base_rate": "R0 evasion at rho 0.5, starting settings",
+    "r0_rho05_base_rate": "R0 evasion at the middle rho (tune_rho), starting settings",
     "r0_rho05_doubled_rate": "same, with steps and restarts doubled",
     "chosen_pgd_actions": "settings used for the action-space (R2) gradient attack",
     "chosen_pgd_features": "settings used for the feature-space (R0/R1) gradient attack",
     "r2_gradient": "MLP R2 evasion by eps, gradient attack (validation flows)",
-    "r2_score": "MLP R2 evasion by eps, score-based search (validation flows)",
+    "r2_score": (
+        "MLP R2 evasion by eps, score-based search started from the gradient result "
+        "(validation flows)"
+    ),
+    "r2_score_unseeded": (
+        "MLP R2 evasion by eps, score-based search started from nothing (unseeded; shows what "
+        "search alone finds)"
+    ),
+    "tune_eps": "the eps the step-doubling check for R2 ran at (the largest eps)",
+    "tune_rho": "the rho the step-doubling check for R0 ran at (the middle rho)",
     "r2_gradient_inf": "MLP R2 gradient evasion with an effectively unlimited budget",
     "strength_ref_eps": "the eps the unlimited-budget check is compared against",
     "strength_ok": "True when the unlimited-budget result is not weaker than the reference eps",
@@ -327,6 +438,37 @@ def evasion_strength(tuning: dict) -> pd.DataFrame:
 
     walk("", tuning)
     return pd.DataFrame(rows, columns=["setting", "value", "meaning"])
+
+
+def strength_summary(tuning: dict) -> str:
+    """Plain statement of the attack-strength checks: did check 1 pass, and check 2's numbers."""
+    ok = tuning.get("strength_ok")
+    ref = tuning.get("strength_ref_eps")
+    key = None if ref is None else str(float(ref))
+    grad = tuning.get("r2_gradient", {})
+    inf_rate = tuning.get("r2_gradient_inf")
+    if ok is None:
+        first = "The attack-strength check (check 1) was not recorded for this run."
+    else:
+        verdict = "passed" if ok else "FAILED"
+        first = f"Attack-strength check {verdict}"
+        if inf_rate is not None and key in grad:
+            first += (
+                f": with an effectively unlimited budget the MLP R2 gradient attack evaded "
+                f"{_pct(inf_rate)} of validation flows, against {_pct(grad[key])} at "
+                f"ε = {float(ref):g}"
+            )
+        first += "." if ok else " (the gradient attack may be too weak to trust)."
+    parts = [first]
+    seeded, unseeded = tuning.get("r2_score", {}), tuning.get("r2_score_unseeded", {})
+    if key in grad and (key in seeded or key in unseeded):
+        bits = [f"gradient {_pct(grad[key])}"]
+        if key in seeded:
+            bits.append(f"search started from the gradient result {_pct(seeded[key])}")
+        if key in unseeded:
+            bits.append(f"search started from nothing {_pct(unseeded[key])}")
+        parts.append(f"Check 2 (MLP, R2, ε = {float(ref):g}, validation flows): {', '.join(bits)}.")
+    return " ".join(parts)
 
 
 # ------------------------------------------------------------------ text helpers
@@ -395,19 +537,34 @@ def _largest_budget_cells(head: pd.DataFrame) -> dict[tuple[str, str], tuple[flo
 
 
 def _matched_counts(bridge: pd.DataFrame | None):
-    """R2 and R0/R1 at matched size, at the largest eps that has R0/R1 bridge rows."""
+    """R2 and R0/R1 at matched size, at the largest eps that has R0/R1 bridge rows.
+
+    Best versus best over the same method set: per model, only the methods all its rungs have
+    at that eps. Returns (eps, radius, best, info) with ``info`` holding the methods compared
+    per model, whether any rung had to drop a method, and the seeds and flows behind it.
+    """
     if bridge is None or bridge.empty:
         return None
     has_r01 = bridge[bridge["rung"].isin(["r0", "r1"])]
     if has_r01.empty:
         return None
     eps = float(has_r01["eps"].max())
-    at = bridge[bridge["eps"] == eps]
+    at = bridge[(bridge["eps"] == eps) & bridge["mean"].notna()]
     best = {}
-    for r in _best_rows(at, ["model", "rung"]).itertuples():
-        best[(r.model, r.rung)] = (float(r.mean), r.method)
+    for r in _shared_best(at).itertuples():
+        best[(r.model, r.rung)] = (float(r.mean), r.method, float(r.n_detected), int(r.n_seeds))
+    dropped, shared = False, {}
+    for m, g in at.groupby("model", sort=False):
+        shared[m] = _shared_methods(g)
+        dropped |= set(g["method"]) != set(shared[m])
     radius = has_r01[has_r01["eps"] == eps]["rho_used"].median()
-    return eps, radius, best
+    info = {
+        "shared": shared,
+        "dropped": dropped,
+        "n_seeds": max((v[3] for v in best.values()), default=0),
+        "flows": sorted({v[2] for v in best.values()}),
+    }
+    return eps, radius, best, info
 
 
 def headline_reading(head: pd.DataFrame, bridge: pd.DataFrame | None = None) -> str:
@@ -448,7 +605,7 @@ def headline_reading(head: pd.DataFrame, bridge: pd.DataFrame | None = None) -> 
             "R2's perturbation size), so R2 is not compared with them here."
         )
     else:
-        eps_m, radius, best = matched
+        eps_m, radius, best, info = matched
 
         def versus(other: str) -> str:
             lower = same = higher = 0
@@ -470,23 +627,52 @@ def headline_reading(head: pd.DataFrame, bridge: pd.DataFrame | None = None) -> 
             )
 
         rad = f", median L-inf {radius:.2f}" if np.isfinite(radius) else ""
+        flows = info["flows"]
+        if not flows:
+            span = "no"
+        elif flows[0] == flows[-1]:
+            span = f"{flows[0]:,.0f}"
+        else:
+            span = f"{flows[0]:,.0f} to {flows[-1]:,.0f}"
+        seeds = info["n_seeds"]
+        basis = (
+            f"best method per rung, on {seeds} seed{'s' if seeds != 1 else ''} and {span} "
+            "detected flows per model and seed"
+        )
+        if info["dropped"]:
+            names = sorted({", ".join(v) for v in info["shared"].values() if v})
+            methods = "; ".join(names) or "none"
+            basis += (
+                f"; this run has no matched-size rows for some methods, so only the methods all "
+                f"three rungs share are compared ({methods})"
+            )
+        else:
+            basis += "; every rung uses the same methods"
         second = (
             f"At matched perturbation size (R2 at ε = {eps_m:g}{rad}; R0/R1 given that "
-            f"radius), counting models, {versus('r0')}; {versus('r1')}."
+            f"radius; {basis}), counting models, {versus('r0')}; {versus('r1')}."
         )
     text = f"{first} {second}"
-    used = [v[1] for v in cells.values()]
-    if matched is not None:
-        used += [v[1] for v in matched[2].values()]
-    if "search" in used:
+    if "sample" in head and (head["sample"] == "search").any():
         text += (
-            " Where the best method is `search`, the number comes from the smaller search sample "
-            "(see the sample and n_detected columns), so it is noisier."
+            " Both comparisons use the smaller search sample for every method, so that all "
+            "methods are judged on the same flows; they are noisier than the full-sample "
+            "gradient and transfer rates (the `full` columns of the headline table)."
         )
     return text
 
 
 # ------------------------------------------------------------------ figures
+def _sample_name(df: pd.DataFrame) -> str:
+    """'search sample' when the numbers come from ``on_search_sample`` records."""
+    kinds = set(df["sample"]) if "sample" in df else set()
+    if kinds == {"search"}:
+        return "search sample"
+    if kinds == {"full"}:
+        return "full sample"
+    return "full and search samples"
+
+
 def _ax_note(ax, text: str) -> None:
     ax.text(0.5, 0.5, text, ha="center", va="center", color=INK_2, transform=ax.transAxes)
     ax.set_xticks([])
@@ -543,7 +729,10 @@ def fig_rate_vs_budget(head: pd.DataFrame, out: Path) -> str:
         ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=1)
     axes[0].set_ylabel("detected flows that evade")
     _percent_axis(axes[0])
-    fig.suptitle("Evasion rate against attack budget (error bars: std over seeds)", color=INK)
+    fig.suptitle(
+        f"Evasion rate against attack budget, {_sample_name(head)} (error bars: std over seeds)",
+        color=INK,
+    )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     return save_figure(fig, out, "01_evasion_vs_budget.png")
 
@@ -663,10 +852,11 @@ def fig_bridge(bridge: pd.DataFrame, out: Path) -> str:
     width = 0.26
     for ax, eps in zip(axes, epss, strict=False):
         sub = bridge[bridge["eps"] == eps]
+        chosen = _shared_best(sub.dropna(subset=["mean"]))
         for k, r in enumerate(RUNGS):
             xs, ys, es = [], [], []
             for i, m in enumerate(MODELS):
-                best = _best_rows(sub[(sub["model"] == m) & (sub["rung"] == r)], ["model", "rung"])
+                best = chosen[(chosen["model"] == m) & (chosen["rung"] == r)]
                 if best.empty:
                     continue
                 xs.append(i + (k - 1) * width)
@@ -709,7 +899,11 @@ def fig_bridge(bridge: pd.DataFrame, out: Path) -> str:
     handles, labels = axes[0].get_legend_handles_labels()
     if handles:
         fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False)
-    fig.suptitle("R0, R1 and R2 at the same perturbation size (best method per bar)", color=INK)
+    fig.suptitle(
+        "R0, R1 and R2 at the same perturbation size "
+        f"(best of the same methods, {_sample_name(bridge)})",
+        color=INK,
+    )
     fig.tight_layout(rect=(0, 0.08, 1, 0.94))
     return save_figure(fig, out, "04_bridge_matched_size.png")
 
@@ -736,14 +930,27 @@ LIMITS = """\
 - **R0 and R1 are deliberately allowed to be impossible flows.** They only keep numbers inside the
   training range, with no consistency between features. That is why they are an optimistic
   baseline for the attacker, not a realistic attack.
+- **R1 is not a strict superset of R2.** R2 can move `flow_iat_max` (through the ordering clamp)
+  and, in `stretch`, three backward-gap features, all of which R1 holds fixed. R0 and R1 results
+  are clipped to the training value range and R2 rows are not. So the gap between R1 and R2 is
+  not purely the cost of keeping the flow consistent. {out_of_box}
+- **"Search" is a score-only search started from the gradient or transfer result.** Wherever a
+  table says `search`, the search began at that target's gradient (MLP) or transferred (trees)
+  row and kept it if nothing scored lower, so it is never below that row on the flows it attacks.
+  The attacker is assumed able to do both. How score-only search does by itself is shown once,
+  for the MLP on validation flows (`r2_score_unseeded` in the strength table).
 - **Score-based numbers use a subsample** (the `search` sample; sizes in the provenance section)
-  and a fixed query budget per flow, so they are noisier than gradient and transfer numbers, and a
-  larger budget could find more evasions.
+  and a fixed query budget per flow, so they are noisier than full-sample gradient and transfer
+  numbers, and a larger budget could find more evasions. Every comparison across methods uses
+  this subsample for all methods, so that the methods are judged on the same flows.
 - **Only flows every seed-0 model detected were attacked.** Evasion is measured on detected
   flows only; a flow a seed's model missed anyway is not counted (the count is in the provenance).
+  On seeds 1 and 2 the transfer rows also include flows that seed's MLP did not detect: they are
+  passed on unmodified and count as transfer failures for the tree models.
 - **One threshold was targeted.** Attacks aim at the false-alarm rate <= 0.1% threshold. The max-F1
   table reads the same final scores at another threshold and is a lower bound, because nothing
-  was aimed at it.
+  was aimed at it. On seeds 1 and 2 a flow detected at max-F1 but not at the 0.1% threshold was
+  never attacked at all, yet it is in the max-F1 denominator.
 - **Seeds vary the model, not the flows.** The std over seeds reflects retraining noise only;
   the attacked flows are one fixed sample, and with fewer than two seeds the std is n/a.
 - **Nine attack classes only.** Web attacks, Infiltration and Heartbleed have too few test rows.
@@ -816,8 +1023,9 @@ detector no longer flags it?** Three kinds of edit ("rungs") are compared:
 - **R0**: change any of the 76 flow numbers freely (the textbook adversarial-example number).
 - **R1**: change only the numbers an attacker could influence, but with no check that they stay
   consistent with each other.
-- **R2**: the attacker only turns three real-world knobs: pad packets, delay packets, add
-  extra packets. The flow numbers are then computed consistently from the knobs.
+- **R2**: the attacker only turns four real-world knobs: pad its packets, delay its packets, add
+  extra packets, and choose the size of those extra packets. The flow numbers are then computed
+  consistently from the knobs.
 
 An **evasion rate** is the share of attack flows the detector caught before the attack that it
 no longer catches after it. Flows it never caught are left out. All rates here use the threshold
@@ -828,24 +1036,35 @@ one seed.
 
 GUIDE = {
     "headline": (
-        "Each row is one model, rung, method and budget, with all attack classes pooled. `best` "
-        "marks the stronger method for that model, rung and budget (for R2, the higher of "
-        "gradient/transfer and score-based search; search rows use the smaller search sample, so "
-        "compare them with that in mind). R2 budgets are eps, R0/R1 budgets are rho; they are "
-        "different units, so use the matched-size table below for a like-for-like comparison."
+        "Each row is one model, rung, method and budget, with all attack classes pooled. Every "
+        "rung has the same two methods on every model: gradient (`pgd`, MLP) or `transfer` "
+        "(trees, the MLP's result tried on them), and `search`, a score-only search started from "
+        "the gradient or transfer result (the attacker is assumed able to do both). The `rate` "
+        "and `best` columns use the **search sample** for every method, so all methods are "
+        "judged on the same flows; `best` marks the stronger method for that model, rung and "
+        "budget. The `full rate` and `full n_detected` columns are the gradient and transfer "
+        "rates on the **full sample** (the larger-sample estimate for those methods; search only "
+        "runs on the subsample). R2 budgets are eps, R0/R1 budgets are rho; they are different "
+        "units, so use the matched-size table below for a like-for-like comparison."
     ),
     "transfer": (
         "Transfer rows (an example tuned against the MLP and then tried on a tree model) need not "
-        "rise with the budget: an example tuned at a larger radius can transfer worse."
+        "rise with the budget: an example tuned at a larger radius can transfer worse. On seeds 1 "
+        "and 2, transfer rows include flows that seed's MLP did not detect; those are passed on "
+        "unmodified and count as transfer failures."
     ),
     "by_class": (
-        "R2 at the largest eps for each model's best R2 method, split by attack class. Small "
-        "classes have few flows, so single-class numbers are noisier than the pooled `all` row."
+        "R2 at the largest eps for each model's best R2 method, split by attack class, on the "
+        "search sample (where the best method was chosen). Small classes have few flows, so "
+        "single-class numbers are noisier than the pooled `all` row."
     ),
     "bridge": (
         "For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardised input "
         "space, for attempted flows and for successful ones) and the R0/R1 evasion rate when the "
-        "radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison."
+        "radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison. "
+        "All numbers use the search sample; the first table puts the methods side by side and "
+        "names the best of the methods all three rungs share (`best_method`), the second has the "
+        "sizes per method."
     ),
     "variants": (
         "R2 `hold` against `stretch` (the 26 approximated features held or stretched). Both "
@@ -861,12 +1080,15 @@ GUIDE = {
         "use several knobs). Shown pooled over classes; the csv has every class."
     ),
     "maxf1": (
-        "The same pooled table read at the max-F1 threshold. **This is a lower bound**: the "
-        "attack was aimed at the 0.1% false-alarm threshold, not at this one."
+        "The same pooled table read at the max-F1 threshold (rates on the search sample, `full` "
+        "columns on the full sample). **This is a lower bound**: the attack was aimed at the 0.1% "
+        "false-alarm threshold, not at this one, and on seeds 1 and 2 a flow detected at max-F1 "
+        "but not at the 0.1% threshold was never attacked at all."
     ),
     "strength": (
-        "Checks that the attacks are strong enough to trust: gradient against score-based search, "
-        "doubling the gradient steps, and an unlimited budget. All on validation flows."
+        "Checks that the attacks are strong enough to trust: gradient against score-based search "
+        "(started from the gradient result, and started from nothing), doubling the gradient "
+        "steps, and an unlimited budget. All on validation flows with the seed-0 MLP."
     ),
 }
 
@@ -875,8 +1097,10 @@ FIGURE_GUIDE = [
         "01_evasion_vs_budget.png",
         "Evasion rate against budget",
         (
-            "One panel per model, one line per rung (best method, named in the legend). Higher means "
-            "easier to evade. Vertical bars are the std over seeds (absent with one seed). R2 and "
+            "One panel per model, one line per rung (its best method, named in the legend, with "
+            "every method on the search sample so the choice compares like with like). Higher "
+            "means easier to evade. Vertical bars are the std over seeds (absent with one seed). "
+            "R2 and "
             "R0/R1 budgets have different units, so compare slopes here, not the x positions; "
             "transfer lines may dip."
         ),
@@ -903,7 +1127,8 @@ FIGURE_GUIDE = [
         "R0, R1 and R2 at matched size",
         (
             "One panel per eps. R0 and R1 get a radius equal to R2's median perturbation size, so "
-            "the bars compare the rungs at comparable perturbation size."
+            "the bars compare the rungs at comparable perturbation size. Each bar is the best of "
+            "the methods all three rungs share for that model, on the search sample."
         ),
     ),
 ]
@@ -923,6 +1148,20 @@ def _warning(variants: pd.DataFrame) -> str:
     )
 
 
+def _out_of_box_text(records: pd.DataFrame) -> str:
+    shares = out_of_box_shares(records)
+    if not shares:
+        return (
+            "The share of R2 rows outside the training range was not recorded for this run "
+            "(no `out_of_box` column)."
+        )
+    per = "; ".join(f"ε = {b:g}: {_pct(v)}" for b, v in sorted(shares.items()))
+    return (
+        "Share of attacked R2 `hold` rows (all targets and methods) with some feature outside "
+        f"the training range: {per}. This includes flows already outside it before any edit."
+    )
+
+
 def _embed(df: pd.DataFrame) -> str:
     return to_markdown(display_frame(df)) if len(df) else "_No data._\n"
 
@@ -936,35 +1175,51 @@ def build_evasion_report(paths: Paths, name: str) -> None:
     tables, fig_dir = paths.tables, paths.figures / "evasion"
     style()
 
+    # Cross-method numbers (best flags, best-method selections, the reading, the matched-size
+    # table and the figures drawing a best method) use ``common``: every method on the search
+    # sample. Per-method tables (variants, overhead) and the headline's `full` columns use all
+    # records, with the sample named in each row.
+    common = on_search_sample(records)
     rates = evasion_rates(records, "fpr001")
-    rates_max = evasion_rates(records, "maxf1")
-    head = evasion_headline(rates)
-    by_class = evasion_by_class(rates, head)
+    rates_c = evasion_rates(common, "fpr001")
+    head = evasion_headline(rates_c, rates)
+    by_class = evasion_by_class(rates_c, head)
     variants = evasion_variants(records, "fpr001")
-    bridge = evasion_bridge(records, rates)
+    bridge = evasion_bridge(common, rates_c)
+    matched = evasion_matched(bridge)
     overhead = evasion_overhead(records)
-    maxf1 = evasion_headline(rates_max)
+    maxf1 = evasion_headline(evasion_rates(common, "maxf1"), evasion_rates(records, "maxf1"))
     strength = evasion_strength(tuning)
 
     variants["differs"] = variants["differs"].astype(bool)
-
-    _write_table(head, tables, "evasion_headline")
-    _write_table(by_class, tables, "evasion_by_class")
-    _write_table(bridge, tables, "evasion_bridge")
-    _write_table(variants, tables, "evasion_variants")
-    _write_table(overhead, tables, "evasion_overhead")
+    on_ss = f"Rates use the {_sample_name(head)} for every method"
+    _write_table(
+        head,
+        tables,
+        "evasion_headline",
+        note=f"{on_ss}; `full` columns: gradient and transfer on the full sample.",
+    )
+    _write_table(by_class, tables, "evasion_by_class", note=f"{on_ss}.")
+    _write_table(bridge, tables, "evasion_bridge", note=f"{on_ss}.")
+    _write_table(matched, tables, "evasion_matched", note=f"{on_ss}.")
+    sample_col = "The `sample` column names the flows each row uses."
+    _write_table(variants, tables, "evasion_variants", note=sample_col)
+    _write_table(overhead, tables, "evasion_overhead", note=sample_col)
     _write_table(
         maxf1,
         tables,
         "evasion_maxf1",
-        note="Lower bound: attacks were aimed at the fpr001 threshold.",
+        note=(
+            "Lower bound: attacks were aimed at the fpr001 threshold. "
+            f"{on_ss}; `full` columns: gradient and transfer on the full sample."
+        ),
     )
-    _write_table(strength, tables, "evasion_strength")
+    _write_table(strength, tables, "evasion_strength", note="Validation flows, seed-0 MLP.")
 
     fig_names = [
         fig_rate_vs_budget(head, fig_dir),
         fig_class_heatmap(by_class, fig_dir),
-        fig_knob_usage(records, head, fig_dir),
+        fig_knob_usage(common, head, fig_dir),
         fig_bridge(bridge, fig_dir),
     ]
     for f in fig_names:
@@ -988,12 +1243,18 @@ def build_evasion_report(paths: Paths, name: str) -> None:
         + "\n",
         "## Supporting tables\n",
         f"### R2 by class\n\n{GUIDE['by_class']}\n\n{_embed(by_class)}",
-        f"### R0, R1 and R2 at matched size\n\n{GUIDE['bridge']}\n\n{_embed(bridge)}",
+        (
+            f"### R0, R1 and R2 at matched size\n\n{GUIDE['bridge']}\n\n{_embed(matched)}\n"
+            f"{_embed(bridge)}"
+        ),
         f"### `hold` against `stretch`\n\n{GUIDE['variants']}\n\n{_embed(variants)}",
         f"### Overhead and knobs\n\n{GUIDE['overhead']}\n\n{_embed(overhead_all)}",
         f"### Max-F1 threshold (lower bound)\n\n{GUIDE['maxf1']}\n\n{_embed(maxf1)}",
-        f"### Attack-strength checks\n\n{GUIDE['strength']}\n\n{_embed(strength)}",
-        "## Limits\n\n" + LIMITS,
+        (
+            f"### Attack-strength checks\n\n**{strength_summary(tuning)}**\n\n"
+            f"{GUIDE['strength']}\n\n{_embed(strength)}"
+        ),
+        "## Limits\n\n" + LIMITS.replace("{out_of_box}", _out_of_box_text(records)),
         (
             "## Files\n\nTables: `results/tables/evasion_*.csv|md`. Figures: "
             "`results/figures/evasion/`. Per-flow records: `results/evasion/<run>/records.parquet` "
