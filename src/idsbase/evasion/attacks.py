@@ -359,9 +359,9 @@ def _random_draw(rng, lo, hi, budget: Budget) -> np.ndarray:
     """A random feasible whole-number candidate for the search.
 
     The extra-packet size is capped so the bytes left after padding fit ``k`` packets. Without
-    the cap a large ``q`` breaks the byte limit and the joint projection shrinks every knob,
-    often down to k < 1 and so back to the zero action (one-packet flows, where k is the only
-    usable knob, were hit hardest).
+    the cap a large ``q`` breaks the byte limit and the projection has to shrink padding and
+    ``q`` to make room, so the drawn padding would be lost; capping ``q`` keeps the draw as
+    drawn wherever it can.
     """
     a = _random_actions(rng, lo, hi)
     left = budget.byte_lim.numpy() - budget.na.numpy() * a[:, 0]
@@ -377,8 +377,7 @@ def _random_start(rng, lo, hi, budget: Budget, packets_only: bool) -> np.ndarray
     mapped duration tiny and the rate features huge: finite, but not a real flow, and its
     gradient is misleading. Random starts therefore begin at a whole ``k >= 1`` wherever the
     flow has room for one packet. ``packets_only`` starts use extra packets alone (p = d = 0),
-    with ``q`` capped so the bytes fit, which keeps that whole ``k`` feasible instead of having
-    the joint projection shrink it back below 1.
+    with ``q`` capped so the bytes fit, which keeps that whole ``k`` feasible as drawn.
     """
     a = _random_actions(rng, lo, hi)
     room = hi[:, 2] >= 1
@@ -427,8 +426,9 @@ def pgd_actions(
     float32 for the network like ``predict_scores``).
 
     Starts: ``init`` (if given), the zero action, then ``restarts - 1`` random whole-number
-    starts. Judging: at every step the iterate is rounded to feasible whole numbers (both
-    rounded down and rounded to nearest) and the *rounded* actions are mapped and scored; the
+    starts. Judging: at every step the iterate is rounded to feasible whole numbers (rounded
+    down, rounded to nearest, and with each of k, d and p zeroed in turn before projecting and
+    rounding down) and the *rounded* actions are mapped and scored; the
     lowest logit over all of them, the zero action and ``init`` wins. This keeps the gradient's
     view of fractional knobs (notably fractional ``k`` on one-packet flows) from ever deciding
     the result. Returns (n, 4) whole-number feasible actions; rows with no improvement get the
@@ -495,12 +495,33 @@ def _pgd_actions(mlp, net, mapper, X, budget, cfg, seed, init) -> np.ndarray:
         s = torch.sign(torch.nan_to_num(grad_of_logit(a), nan=0.0))
         return torch.where(has_range, s, torch.zeros_like(s))
 
+    def judged(raw: torch.Tensor, a_np: np.ndarray) -> np.ndarray:
+        """Whole-number candidates for one iterate: the projected iterate ``a_np`` rounded down
+        and rounded to nearest, then the unprojected iterate ``raw`` with k (and q), d and p
+        zeroed in turn, each projected and rounded down.
+
+        Sign steps push iterates into corners where every knob is large, and there the knobs
+        compete for the same limits (k and d for time, p and k*q for bytes). Dropping one knob
+        before projecting gives the others the whole of that limit, so a good one- or two-knob
+        answer near a corner is scored too. Zeroing after projecting would not: the others
+        would keep only the share they had left beside the dropped knob.
+        """
+        cands = [_round(budget, a_np), _round(budget, np.round(a_np))]
+        for j in (2, 1, 0):  # k, d, p
+            z = raw.clone()
+            z[:, j] = 0.0
+            if j == 2:
+                z[:, 3] = 1.0  # q means nothing without extra packets
+            cands.append(_round(budget, budget.project(z).numpy()))
+        return np.stack(cands)
+
     for a0 in starts:
         u = to_u(torch.from_numpy(a0))
         for t in range(cfg.steps + 1):
-            a = budget.project(lo_t + u * span_t)
+            raw = lo_t + u * span_t
+            a = budget.project(raw)
             a_np = a.numpy()
-            judge(np.stack([_round(budget, a_np), _round(budget, np.round(a_np))]))
+            judge(judged(raw, a_np))
             if t == cfg.steps:
                 break
             u = torch.clamp(to_u(a) - _step_size(cfg, t) * direction(a), 0.0, 1.0)

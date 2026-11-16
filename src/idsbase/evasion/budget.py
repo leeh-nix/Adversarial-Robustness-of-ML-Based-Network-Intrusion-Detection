@@ -19,7 +19,8 @@ gaps, then ``k`` extra packets each one gap ``g = fwd_iat_total/(n_fwd-1) + d`` 
 ``Budget`` offers three things on top of the limits:
 
 - ``upper``: a box (each knob's largest value when used alone) for the optimiser;
-- ``project``: pull any candidate back inside the budget (used on continuous knobs);
+- ``project``: pull any candidate back inside the budget (used on continuous knobs), cutting
+  only the knobs that cost what is over: d and k for time, then p and q for bytes;
 - ``round_feasible``: turn knobs into whole numbers without leaving the budget.
 
 Everything is float64 and works on the raw (unscaled) features.
@@ -171,32 +172,79 @@ class Budget:
         lo[:, 3] = 1.0
         return torch.maximum(torch.minimum(a, self._upper), lo)
 
-    @staticmethod
-    def _scaled(a: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
-        """Scale p, d, k by s and shrink q toward 1 (s = 0 gives the zero action)."""
-        s = s.unsqueeze(1)
-        out = a * s
-        out[:, 3:] = 1.0 + (a[:, 3:] - 1.0) * s
-        return out
+    def _time_excess(self, a: torch.Tensor) -> torch.Tensor:
+        """Largest relative excess over the two time limits (eps time budget, duration cap)."""
+        t = self.overhead(a)["add_time_us"]
+        floor = float(self.cfg.time_floor_us)
+        return torch.maximum(
+            self._excess(t, self.time_lim, floor), self._excess(t, self.dur_lim, floor)
+        )
 
-    def _shrink(self, a: torch.Tensor) -> torch.Tensor:
-        """Largest common scale in [0, 1] (by bisection) that makes violating rows feasible."""
-        bad = self.violation(a) > 0
+    def _byte_excess(self, a: torch.Tensor) -> torch.Tensor:
+        return self._excess(self.overhead(a)["add_bytes"], self.byte_lim)
+
+    @staticmethod
+    def _bisect(a: torch.Tensor, scaled, excess) -> torch.Tensor:
+        """Rows of ``a`` breaking ``excess`` replaced by ``scaled(a, s)`` with the largest s.
+
+        ``scaled(a, 0)`` must satisfy the limit and the cost must grow with s, so bisection on
+        [0, 1] finds the largest feasible s to 2**-30. Rows already inside are returned as is.
+        """
+        bad = excess(a) > 0
         if not bool(bad.any()):
             return a
         lo = torch.zeros(a.shape[0], dtype=a.dtype)
         hi = torch.ones(a.shape[0], dtype=a.dtype)
         for _ in range(_BISECT_STEPS):
             mid = (lo + hi) / 2
-            ok = self.violation(self._scaled(a, mid)) <= 0
+            ok = excess(scaled(a, mid)) <= 0
             lo = torch.where(ok, mid, lo)
             hi = torch.where(ok, hi, mid)
-        # ``lo`` is feasible by construction (scale 0 always is), so use it for violating rows.
-        return torch.where(bad.unsqueeze(1), self._scaled(a, lo), a)
+        # ``lo`` is feasible by construction (it only moves to a scale that passed).
+        return torch.where(bad.unsqueeze(1), scaled(a, lo), a)
+
+    @staticmethod
+    def _scale_time_knobs(a: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+        """Scale d and k by s; p and q untouched. Added time is (nf-1)*d + k*(g0+d)."""
+        out = a.clone()
+        out[:, 1:3] = a[:, 1:3] * s.unsqueeze(1)
+        return out
+
+    @staticmethod
+    def _scale_byte_knobs(a: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+        """Scale p by s and shrink q toward 1; d and k untouched (bytes are na*p + k*q)."""
+        out = a.clone()
+        out[:, 0] = a[:, 0] * s
+        out[:, 3] = 1.0 + (a[:, 3] - 1.0) * s
+        return out
+
+    def _shrink(self, a: torch.Tensor) -> torch.Tensor:
+        """Make every row feasible, cutting each knob only for the limit it actually breaks.
+
+        One common factor on all knobs (the earlier rule) let a time overrun caused by delay and
+        extra packets also throw away padding, whose only limit is bytes. So, on a row inside
+        the box (packets and padded size are box bounds already):
+
+        1. if a time limit is broken, shrink d and k together until both time limits hold;
+        2. then, if the byte limit is broken, shrink p and (q toward 1) together;
+        3. if bytes still do not fit with p = 0 and q = 1 (k alone is over the byte limit,
+           which the box already rules out, so this is a safety net), shrink k.
+
+        Steps 2 and 3 only lower costs, so they cannot break the time limits fixed in step 1.
+        """
+        a = self._bisect(a, self._scale_time_knobs, self._time_excess)
+        a = self._bisect(a, self._scale_byte_knobs, self._byte_excess)
+
+        def scale_k(x: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+            out = x.clone()
+            out[:, 2] = x[:, 2] * s
+            return out
+
+        return self._bisect(a, scale_k, self._byte_excess)
 
     @torch.no_grad()
     def project(self, a: torch.Tensor) -> torch.Tensor:
-        """Clip to the box, then scale down jointly any row that still breaks a limit."""
+        """Clip to the box, then shrink, limit by limit, any row that still breaks one."""
         return self._shrink(self._clip(a.detach().to(torch.float64)))
 
     @torch.no_grad()

@@ -97,6 +97,38 @@ def test_scored_vector_comes_from_rounded_actions(setup, monkeypatch):
         assert logits[hit, i].min() == logits[:, i].min()
 
 
+def test_pgd_judges_each_iterate_with_single_knobs_zeroed(setup, monkeypatch):
+    """Near a corner the best whole-number answer may drop one knob entirely, so every iterate
+    is also judged with k (and q), d and p zeroed in turn (zeroed before projecting, so the
+    other knobs get the whole of the limit the dropped one used), each rounded and feasible."""
+    _, _, X, feats = setup
+    stacks = []
+    real = attacks._score_candidates
+
+    def recording(score, mapper, Xs, C):
+        stacks.append(C.copy())
+        return real(score, mapper, Xs, C)
+
+    monkeypatch.setattr(attacks, "_score_candidates", recording)
+    pgd(setup, 2.0)
+    monkeypatch.undo()
+    per_step = [C for C in stacks if len(C) == 5]
+    assert len(per_step) == CFG.restarts * (CFG.steps + 1)
+    b = Budget(X, feats, 2.0)
+    for C in per_step:
+        floor, no_k, no_d, no_p = C[0], C[2], C[3], C[4]
+        for got in (no_k, no_d, no_p):
+            assert np.array_equal(got, np.round(got))
+            assert (b.violation(torch.from_numpy(got)) <= 0).all()
+        assert (no_k[:, 2] == 0).all() and (no_k[:, 3] == 1).all()
+        assert (no_d[:, 1] == 0).all() and (no_p[:, 0] == 0).all()
+        # Dropping a knob frees its share of the limits it shared with the others.
+        assert (no_k[:, :2] >= floor[:, :2]).all()  # no k: more room for d (time), p (bytes)
+        assert (no_d[:, 2] >= floor[:, 2]).all()  # no d: more time for extra packets
+        assert (no_p[:, 1:3] == floor[:, 1:3]).all()  # no p: time step unchanged
+        assert (no_p[:, 3][no_p[:, 2] > 0] >= floor[:, 3][no_p[:, 2] > 0]).all()
+
+
 def _capped_flow():
     """A flow already at the size cap (1460-byte packets) and past the duration cap."""
     t = np.array([0, 60_000_000, 120_000_000], dtype=np.int64)

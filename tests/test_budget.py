@@ -123,6 +123,94 @@ def test_round_feasible_is_integer_and_feasible():
         assert (b.violation(b.round_feasible(edge)) <= 0).all()
 
 
+def _t(*a):
+    return torch.tensor([list(a)], dtype=torch.float64)
+
+
+def test_time_only_violation_leaves_padding_unchanged():
+    # HAND at eps 0.5: bytes 100*1 + 4*1 = 104 <= 256 fine; time 7*d + 4*(20000+d) far too big.
+    b = budget(HAND, 0.5)
+    a = _t(100.0, 11000.0, 4.0, 1.0)
+    pa = b.project(a)
+    assert pa[0, 0].item() == 100.0 and pa[0, 3].item() == 1.0  # p and q untouched
+    assert pa[0, 1].item() < 11000.0 and pa[0, 2].item() < 4.0  # only d and k shrink
+    # d and k shrink by one common factor
+    assert pa[0, 1].item() / 11000.0 == pytest.approx(pa[0, 2].item() / 4.0)
+    assert b.violation(pa).item() <= 0
+    # and the time limit is reached (to bisection precision), so no delay is wasted
+    assert b.overhead(pa)["add_time_us"].item() == pytest.approx(81492, rel=1e-6)
+
+
+def test_byte_only_violation_leaves_delay_and_packets_unchanged():
+    # time 7*100 + 1*(20000+100) = 20800 <= 81492 fine; bytes 256 + 1460 > 256.
+    b = budget(HAND, 0.5)
+    a = _t(256.0, 100.0, 1.0, 1460.0)
+    pa = b.project(a)
+    assert pa[0, 1].item() == 100.0 and pa[0, 2].item() == 1.0  # d and k untouched
+    assert pa[0, 0].item() < 256.0 and pa[0, 3].item() < 1460.0
+    assert b.violation(pa).item() <= 0
+    assert b.overhead(pa)["add_bytes"].item() == pytest.approx(256, rel=1e-6)
+
+
+def test_byte_overrun_from_extra_packets_shrinks_q_not_k():
+    # No payload, nf 40, eps 0.1: bytes 0.1*64*40 = 256, packets ceil(4) = 4, time is ample.
+    X = rows((40, 0, 0, 0, 10_000_000, 1000))
+    b = budget(X, 0.1)
+    pa = b.project(_t(0.0, 0.0, 4.0, 1460.0))  # 4 * 1460 bytes, far over 256
+    assert b.violation(pa).item() <= 0 and pa[0, 2].item() == 4.0
+    assert pa[0, 3].item() == pytest.approx(64.0, rel=1e-6)  # 4 packets of 64 bytes = 256
+
+
+def _common_shrink(b, a):
+    """The previous projection: one common factor on p, d, k and q-1 (reference only)."""
+    a = torch.maximum(torch.minimum(a, b.upper()), torch.tensor([0, 0, 0, 1.0]).double())
+
+    def scaled(s):
+        out = a * s[:, None]
+        out[:, 3] = 1.0 + (a[:, 3] - 1.0) * s
+        return out
+
+    lo, hi = torch.zeros(len(a)).double(), torch.ones(len(a)).double()
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        ok = b.violation(scaled(mid)) <= 0
+        lo, hi = torch.where(ok, mid, lo), torch.where(ok, hi, mid)
+    bad = b.violation(a) > 0
+    return torch.where(bad[:, None], scaled(lo), a)
+
+
+def test_projection_keeps_more_than_a_common_shrink_on_corners():
+    # Every knob at its box maximum: the corners sign-PGD drives iterates into.
+    rng = np.random.default_rng(3)
+    specs = [
+        (int(nf), int(na), float(bf), float(fm), float(dur), float(iat))
+        for nf, na, bf, fm, dur, iat in zip(
+            rng.integers(1, 60, 400),
+            rng.integers(0, 60, 400),
+            rng.random(400) * 50_000,
+            rng.random(400) * 1500,
+            np.exp(rng.random(400) * 17),
+            np.exp(rng.random(400) * 13),
+            strict=True,
+        )
+    ]
+    X = np.vstack([EDGE, rows(*specs)])
+    X[:, 1] = np.minimum(X[:, 1], X[:, 0])
+    for eps in (0.1, 0.5, 2.0, math.inf):
+        b = budget(X, eps)
+        corner = b.upper()
+        new, old = b.project(corner), _common_shrink(b, corner)
+        assert (b.violation(new) <= 0).all()
+        tol = 1e-9 * (1 + corner)
+        # Time is fixed with d and k alone, so they always keep at least the common share.
+        assert (new[:, 1:3] >= old[:, 1:3] - tol[:, 1:3]).all()
+        # Padding (and q) can only lose to the common shrink where bytes bind and the new
+        # projection kept more extra packets, which then use bytes the padding cannot have.
+        less_p = (new[:, [0, 3]] < old[:, [0, 3]] - tol[:, [0, 3]]).any(axis=1)
+        traded = (new[:, 2] > old[:, 2]) & (b.overhead(new)["add_bytes"] >= b.byte_lim * (1 - 1e-6))
+        assert (~less_p | traded).all()
+
+
 def test_zero_payload_flow_uses_byte_floor():
     # no payload, nf=3: byte budget = eps*64*3 = 96 at eps=0.5; padding is useless (p bound 0)
     X = rows((3, 0, 0, 0, 1_000_000, 1000))
