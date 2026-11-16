@@ -57,6 +57,10 @@ class Paths:
         return self.root / "results" / "tables"
 
     @property
+    def evasion(self) -> Path:
+        return self.root / "results" / "evasion"
+
+    @property
     def figures(self) -> Path:
         return self.root / "results" / "figures"
 

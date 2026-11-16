@@ -213,7 +213,9 @@ def test_no_bare_asserts_in_package():
 
 def test_holdout_leak_raises_assertion_error_explicitly(prepared_tmp_with_dos_leak):
     with pytest.raises(AssertionError, match="holdout_dos leak"):
-        run_experiment(cfg("original", "binary", "holdout_dos", "xgb"), 0, prepared_tmp_with_dos_leak)
+        run_experiment(
+            cfg("original", "binary", "holdout_dos", "xgb"), 0, prepared_tmp_with_dos_leak
+        )
 
 
 def _rename_failing(monkeypatch, n_failures):

@@ -23,7 +23,7 @@ from sklearn.metrics import roc_curve
 from idsbase.config import Paths
 from idsbase.data.labels import CLASSES, FAMILIES
 from idsbase.data.splits import load_split
-from idsbase.eval.aggregate import _thresholds, per_class_frame
+from idsbase.eval.aggregate import per_class_frame, thresholds
 from idsbase.models.preprocess import LogStandardiser
 from idsbase.models.xgb import XGBModel
 from idsbase.training import _load_arrays, predict_with_run
@@ -358,7 +358,7 @@ def fig_cross_eval_scores(paths: Paths, out: Path) -> str:
     fig, axes = plt.subplots(2, 2, figsize=(10, 6), sharex=True)
     for row, model in enumerate(("mlp", "xgb")):
         run = _run(paths, f"original_binary_main_{model}")
-        thr = _thresholds(_preds(run, "val_predictions.parquet"))["maxf1"]
+        thr = thresholds(_preds(run, "val_predictions.parquet"))["maxf1"]
         for col, (file, title) in enumerate(
             (
                 ("test_predictions.parquet", "on original test (its own data)"),
@@ -465,7 +465,7 @@ def fig_holdout_scores(paths: Paths, out: Path) -> str:
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.9), sharey=True)
     for ax, version in zip(axes, ("original", "corrected")):
         run = _run(paths, f"{version}_binary_holdout_dos_xgb")
-        thr = _thresholds(_preds(run, "val_predictions.parquet"))
+        thr = thresholds(_preds(run, "val_predictions.parquet"))
         test = _preds(run)  # benign test rows + every DoS row (never seen in training)
         main = predict_with_run(run, version, "test", paths)  # main test, for seen attack families
         fam = pd.read_parquet(paths.processed(version), columns=["row_id", "family"]).set_index(

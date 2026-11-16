@@ -84,7 +84,7 @@ def test_symlink_member_rejected(tmp_path):
     archive = tmp_path / "link.zip"
     with zipfile.ZipFile(archive, "w") as z:
         info = zipfile.ZipInfo("link.csv")
-        info.external_attr = (0o120777 << 16)
+        info.external_attr = 0o120777 << 16
         z.writestr(info, "/etc/passwd")
     download = _load_download()
     with pytest.raises(download.DownloadError):
