@@ -1,11 +1,14 @@
-"""Feature-space attacks: rung R0 (any feature may change) and R1 (mask-only).
+"""Evasion attacks: feature space (rungs R0, R1) and action space (rung R2).
 
-These are the two "textbook" baselines. They edit the 76 raw features directly, with no
-consistency between features, so the result can be a flow no real sender could produce. That is
-the point: they show how much easier evasion looks when the attacker is not held to the physics
-of a flow (compare with the action-space rung R2).
+R0 (any feature may change) and R1 (mask-only) are the two "textbook" baselines. They edit the
+76 raw features directly, with no consistency between features, so the result can be a flow no
+real sender could produce. That is the point: they show how much easier evasion looks when the
+attacker is not held to the physics of a flow.
 
-Both attacks work in the MLP's input space ``z`` (signed log1p, then standardise). The radius
+R2 (bottom of this file) is the project's own rung: the attacker picks the four add-only knobs
+(p, d, k, q) inside its budget and ``FlowMapper`` turns them into a consistent feature row.
+
+R0 and R1 work in the MLP's input space ``z`` (signed log1p, then standardise). The radius
 ``rho`` is an L-infinity ball around the original point ``z0``, measured in standardised units.
 R1 additionally freezes every feature outside ``RECOMPUTED`` and only lets the ``UP_ONLY``
 features rise (``z >= z0``; the transform is monotone per feature, so "not below the original
@@ -18,26 +21,31 @@ worked is always judged on these final raw rows, never on the internal z.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 import torch
 
-from idsbase.evasion.actions import RECOMPUTED, UP_ONLY
+from idsbase.evasion.actions import KNOBS, RECOMPUTED, UP_ONLY, FlowMapper
+from idsbase.evasion.budget import Budget
 from idsbase.models.mlp import PREDICT_BATCH, MLPModel
 from idsbase.models.preprocess import LogStandardiser
 
-# Random search builds at most this many candidate rows at once (memory guard).
-SEARCH_BATCH_ROWS = 200_000
+# The searches build at most this many candidate rows at once (memory guard). Random search
+# holds about eight (rows x 76) float64 temporaries at a time, so 32k rows peak near 160 MB.
+SEARCH_BATCH_ROWS = 32_768
 
 
 @dataclass(frozen=True)
 class PGDConfig:
     steps: int = 100
     restarts: int = 5
-    step_frac: float = 0.1  # step size = step_frac * radius, in z units
+    # Step size as a fraction of the allowed range: of the radius rho (z units) in R0/R1, of
+    # each knob's range (u units, see pgd_actions) in R2.
+    step_frac: float = 0.1
 
 
 def feature_rung(features: list[str], rung: Literal["r0", "r1"]) -> tuple[np.ndarray, np.ndarray]:
@@ -81,17 +89,32 @@ def _bounds(z0, rho, free, up_only):
     return lo, hi
 
 
+@contextmanager
+def _eval_mode(net: torch.nn.Module) -> Iterator[torch.nn.Module]:
+    """Run ``net`` in eval mode (dropout off) and put its previous mode back afterwards.
+
+    The attacks only need gradients with respect to their own inputs. ``torch.autograd.grad``
+    returns exactly those and never writes ``.grad`` on the weights, so the caller's parameters
+    (and their ``requires_grad`` flags) are left alone.
+    """
+    was_training = net.training
+    net.eval()
+    try:
+        yield net
+    finally:
+        net.train(was_training)
+
+
 def _logits(mlp: MLPModel, X: np.ndarray) -> np.ndarray:
     """Network logit of raw rows, computed exactly as ``predict_scores`` feeds the network.
 
     The logit is monotone in the score but does not saturate, so ties are rare.
     """
-    mlp.network.eval()
     Xt = torch.from_numpy(mlp.transformer.transform(X))
     out = []
-    with torch.no_grad():
+    with _eval_mode(mlp.network) as net, torch.no_grad():
         for i in range(0, len(Xt), PREDICT_BATCH):
-            out.append(mlp.network(Xt[i : i + PREDICT_BATCH]).squeeze(1).double())
+            out.append(net(Xt[i : i + PREDICT_BATCH]).squeeze(1).double())
     return torch.cat(out).numpy() if out else np.zeros(0)
 
 
@@ -122,11 +145,11 @@ def pgd_features(
     X = np.asarray(X, dtype=np.float64)
     if len(X) == 0:
         return X.copy()
-    net = mlp.network
-    net.eval()
-    for p in net.parameters():  # we only want gradients w.r.t. the input
-        p.requires_grad_(False)
+    with _eval_mode(mlp.network) as net:
+        return _pgd_features(mlp, net, X, rho, free, up_only, box, cfg, seed, init)
 
+
+def _pgd_features(mlp, net, X, rho, free, up_only, box, cfg, seed, init) -> np.ndarray:
     z0 = _to_z(mlp.transformer, X)
     lo, hi = _bounds(z0, rho, free, up_only)
     rng = np.random.default_rng(seed)  # independent of torch's / numpy's global state
@@ -213,3 +236,278 @@ def random_search_features(
         best_s = np.where(better, cand_s, best_s)
         done += b
     return best
+
+
+# --- Rung R2: action space ------------------------------------------------------------------
+#
+# Both R2 attacks search over whole-number knobs (p, d, k, q) inside a per-flow ``Budget`` and
+# judge every candidate the same way: round it to feasible whole numbers, map it to a raw row
+# with ``FlowMapper.apply_np`` and score that row. Zero actions map to the input row exactly, so
+# the zero action is always a candidate and the result is never worse than doing nothing.
+
+# Lower end of each knob in KNOBS order: p, d, k >= 0 and q >= 1. With k = 0 the value of q has
+# no effect, so this row is also "no action".
+_A_LOWER = np.array([0.0, 0.0, 0.0, 1.0])
+# Coordinate refinement tries four moves (halve, double, +step, -step) on each knob.
+_MOVES_PER_KNOB = 4
+
+
+def _zero_actions(n: int) -> np.ndarray:
+    return np.tile(_A_LOWER, (n, 1))
+
+
+def _integer_box(budget: Budget) -> tuple[np.ndarray, np.ndarray]:
+    """(lo, hi), each (n, 4): the whole-number range of each knob when used alone.
+
+    Final actions are whole numbers, so a knob whose bound is below 1 (for example room for 0.3
+    of an extra packet) can only ever be 0. Flooring the bound gives such a knob zero range, so
+    the optimiser does not chase fractional values that rounding would throw away. Knobs that
+    cannot act on a flow (padding without payload packets, delay with one forward packet) already
+    have bound 0 and therefore zero range too.
+    """
+    hi = np.floor(budget.upper().numpy())
+    lo = np.broadcast_to(_A_LOWER, hi.shape).copy()
+    return lo, np.maximum(hi, lo)
+
+
+def _round(budget: Budget, A: np.ndarray) -> np.ndarray:
+    """Whole, feasible knobs (``round_feasible`` rounds down); q reported as 1 where k = 0."""
+    a = torch.from_numpy(np.ascontiguousarray(A, dtype=np.float64))
+    out = budget.round_feasible(a).numpy().copy()
+    out[out[:, 2] == 0, 3] = 1.0  # no extra packets: q changes nothing, report the lower bound
+    return out
+
+
+def _map_and_score(score, mapper: FlowMapper, X: np.ndarray, A: np.ndarray) -> np.ndarray:
+    """Scores of the edited rows ``mapper.apply_np(X, A)``, in chunks (memory guard)."""
+    out = np.empty(len(X))
+    for i in range(0, len(X), SEARCH_BATCH_ROWS):
+        sl = slice(i, i + SEARCH_BATCH_ROWS)
+        out[sl] = np.asarray(score(mapper.apply_np(X[sl], A[sl])), dtype=np.float64)
+    return out
+
+
+def _score_candidates(score, mapper: FlowMapper, X: np.ndarray, C: np.ndarray) -> np.ndarray:
+    """Scores (b, n) of candidate actions ``C`` (b, n, 4), using few, large score calls.
+
+    Candidates for all flows are stacked so a model is called on big arrays (trees are much
+    faster that way), but never on more than ``SEARCH_BATCH_ROWS`` rows at once.
+    """
+    b, n, _ = C.shape
+    per_call = max(1, SEARCH_BATCH_ROWS // n)
+    out = np.empty((b, n))
+    for j in range(0, b, per_call):
+        c = C[j : j + per_call]
+        Xr = np.tile(X, (len(c), 1)) if len(c) > 1 else X
+        scored = _map_and_score(score, mapper, Xr, c.reshape(-1, 4))
+        out[j : j + len(c)] = scored.reshape(len(c), n)
+    return out
+
+
+def _take_better(best_A, best_s, C, S, ties: bool = False) -> np.ndarray:
+    """In place: per row, replace the incumbent by the lowest-scoring candidate of ``C`` if it
+    is strictly lower (or equal, with ``ties``). Returns the rows that changed."""
+    rows = np.arange(C.shape[1])
+    j = S.argmin(axis=0)  # first of equal minima, so earlier candidates win ties
+    s = S[j, rows]
+    better = s <= best_s if ties else s < best_s
+    best_A[better] = C[j, rows][better]
+    best_s[better] = s[better]
+    return better
+
+
+def _random_actions(rng: np.random.Generator, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Whole-number knobs: each at its lower end with probability 1/2, else log-uniform.
+
+    Log-uniform because the useful size of a knob spans orders of magnitude (a 1 us delay and a
+    1 s delay are both plausible). Sampling on [1, hi + 1) and flooring gives every whole value
+    up to ``hi`` a chance, including ``hi`` itself; a knob with ``hi = 0`` stays 0.
+    """
+    a = np.floor(np.exp(rng.random(hi.shape) * np.log(hi + 1.0)))
+    a = np.clip(a, lo, hi)
+    return np.where(rng.random(hi.shape) < 0.5, lo, a)
+
+
+def _random_start(rng, lo, hi, budget: Budget, packets_only: bool) -> np.ndarray:
+    """A random feasible whole-number start for PGD.
+
+    One-forward-packet flows have no gap to copy, so a fractional ``k`` in (0, 1) makes the
+    mapped duration tiny and the rate features huge: finite, but not a real flow, and its
+    gradient is misleading. Random starts therefore begin at a whole ``k >= 1`` wherever the
+    flow has room for one packet. ``packets_only`` starts use extra packets alone (p = d = 0),
+    with ``q`` capped so the bytes fit, which keeps that whole ``k`` feasible instead of having
+    the joint projection shrink it back below 1.
+    """
+    a = _random_actions(rng, lo, hi)
+    room = hi[:, 2] >= 1
+    a[:, 2] = np.where(room, np.maximum(a[:, 2], 1.0), a[:, 2])
+    if packets_only:
+        a[:, :2] = 0.0
+        byte_lim = budget.byte_lim.numpy()
+        q_cap = np.floor(byte_lim / np.maximum(a[:, 2], 1.0))
+        a[:, 3] = np.where(room, np.clip(a[:, 3], 1.0, np.maximum(q_cap, 1.0)), a[:, 3])
+    return _round(budget, a)
+
+
+def _move(A, step, lo, hi, move: int) -> np.ndarray:
+    """One coordinate move on knob ``move // 4``: halve, double, +step or -step."""
+    j, kind = divmod(move, _MOVES_PER_KNOB)
+    v, s = A[:, j], step[:, j]
+    if kind == 0:
+        new = np.floor(v / 2)
+    elif kind == 1:  # double; a knob at its lower end jumps by one step instead
+        new = np.where(v > lo[:, j], 2 * v, lo[:, j] + s)
+    elif kind == 2:
+        new = v + s
+    else:
+        new = v - s
+    out = A.copy()
+    out[:, j] = np.clip(new, lo[:, j], hi[:, j])
+    return out
+
+
+def pgd_actions(
+    mlp: MLPModel,
+    mapper: FlowMapper,
+    X: np.ndarray,
+    budget: Budget,
+    cfg: PGDConfig,
+    seed: int,
+    init: np.ndarray | None = None,
+) -> np.ndarray:
+    """White-box R2 attack on the MLP: projected sign-gradient descent on the four knobs.
+
+    The knobs have wildly different scales (bytes, microseconds, packets), so the optimiser
+    works on ``u`` in [0, 1]^4 with ``a = lo + u * (hi - lo)``: a step of ``step_frac`` moves
+    every knob by the same share of its own range. Each iterate is projected into the budget,
+    and the loss is the MLP logit of the mapped row (transform done in torch, float64, cast to
+    float32 for the network like ``predict_scores``).
+
+    Starts: ``init`` (if given), the zero action, then ``restarts - 1`` random whole-number
+    starts. Judging: at every step the iterate is rounded to feasible whole numbers (both
+    rounded down and rounded to nearest) and the *rounded* actions are mapped and scored; the
+    lowest logit over all of them, the zero action and ``init`` wins. This keeps the gradient's
+    view of fractional knobs (notably fractional ``k`` on one-packet flows) from ever deciding
+    the result. Returns (n, 4) whole-number feasible actions; rows with no improvement get the
+    zero action (0, 0, 0, 1).
+    """
+    X = np.asarray(X, dtype=np.float64)
+    if len(X) == 0:
+        return np.zeros((0, len(KNOBS)))
+    with _eval_mode(mlp.network) as net:
+        return _pgd_actions(mlp, net, mapper, X, budget, cfg, seed, init)
+
+
+def _pgd_actions(mlp, net, mapper, X, budget, cfg, seed, init) -> np.ndarray:
+    n = len(X)
+    lo, hi = _integer_box(budget)
+    rng = np.random.default_rng(seed)
+
+    def logit_rows(R: np.ndarray) -> np.ndarray:
+        return _logits(mlp, R)
+
+    best_A = _zero_actions(n)
+    best_s = _logits(mlp, X)  # the zero action maps to X exactly
+
+    def judge(C: np.ndarray) -> None:
+        _take_better(best_A, best_s, C, _score_candidates(logit_rows, mapper, X, C))
+
+    starts = []
+    if init is not None:
+        a_init = _round(budget, init)  # feasible already; rounded again defensively
+        judge(a_init[None])
+        starts.append(a_init)
+    starts.append(_zero_actions(n))
+    for r in range(max(cfg.restarts - 1, 0)):
+        starts.append(_random_start(rng, lo, hi, budget, packets_only=r % 2 == 0))
+
+    x_t = torch.from_numpy(X)
+    lo_t, span_t = torch.from_numpy(lo), torch.from_numpy(hi - lo)
+    has_range = span_t > 0
+    mean = torch.from_numpy(np.asarray(mlp.transformer.mean_, dtype=np.float64))
+    std = torch.from_numpy(np.asarray(mlp.transformer.std_, dtype=np.float64))
+
+    def to_u(a: torch.Tensor) -> torch.Tensor:
+        # Knobs with zero range sit at u = 0 (no division by a zero span).
+        safe = torch.where(has_range, span_t, torch.ones_like(span_t))
+        return torch.where(has_range, (a - lo_t) / safe, torch.zeros_like(a))
+
+    def grad_of_logit(a: torch.Tensor) -> torch.Tensor:
+        a = a.clone().requires_grad_(True)
+        raw = mapper.apply(x_t, a)
+        # Same maths as LogStandardiser.transform (and _to_z), but in torch so it differentiates.
+        z = (torch.sign(raw) * torch.log1p(torch.abs(raw)) - mean) / std
+        logit = net(z.float()).squeeze(1)
+        (g,) = torch.autograd.grad(logit.sum(), a)
+        return torch.nan_to_num(g.double(), nan=0.0, posinf=0.0, neginf=0.0)
+
+    for a0 in starts:
+        u = to_u(torch.from_numpy(a0))
+        for t in range(cfg.steps + 1):
+            a = budget.project(lo_t + u * span_t)
+            a_np = a.numpy()
+            judge(np.stack([_round(budget, a_np), _round(budget, np.round(a_np))]))
+            if t == cfg.steps:
+                break
+            g_u = grad_of_logit(a) * span_t  # chain rule through a = lo + u * span
+            u = torch.clamp(to_u(a) - cfg.step_frac * torch.sign(g_u), 0.0, 1.0)
+    return best_A
+
+
+def search_actions(
+    score: Callable[[np.ndarray], np.ndarray],
+    mapper: FlowMapper,
+    X: np.ndarray,
+    budget: Budget,
+    queries: int,
+    seed: int,
+    init: np.ndarray | None = None,
+) -> np.ndarray:
+    """Score-only R2 attack for any model: ``queries`` scored candidates per flow, at most.
+
+    Every scored row is one query, including the zero action (the flow as it is) and ``init``,
+    which come first. Phase 1 (60 % of the queries) samples random whole-number actions (each
+    knob off with probability 1/2, else log-uniform up to its bound), projected and rounded.
+    Phase 2 (the rest) refines the incumbent one knob at a time (halve, double, +step, -step),
+    projected and rounded; a round that brings no improvement halves the step, as in a pattern
+    search. All flows are scored together each round, so a model sees big arrays. Returns
+    (n, 4) whole-number feasible actions, never worse than the zero action or ``init``.
+    """
+    if queries < 1:
+        raise ValueError("queries must be at least 1 (the unmodified flow is one query)")
+    X = np.asarray(X, dtype=np.float64)
+    n = len(X)
+    if n == 0:
+        return np.zeros((0, len(KNOBS)))
+    lo, hi = _integer_box(budget)
+    rng = np.random.default_rng(seed)
+
+    best_A = _zero_actions(n)
+    best_s = _score_candidates(score, mapper, X, best_A[None])[0]
+    used = 1
+    if init is not None and used < queries:
+        C = _round(budget, np.asarray(init, dtype=np.float64))[None]
+        _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C), ties=True)
+        used += 1
+
+    n_random = round(0.6 * queries)
+    while used < n_random:  # phase 1: independent random candidates
+        C = _round(budget, _random_actions(rng, lo, hi))[None]
+        _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C))
+        used += 1
+
+    # phase 2: coordinate pattern search. Each step size starts at a quarter of the knob range
+    # and is halved for a row whenever a full sweep of its moves finds nothing better.
+    n_moves = _MOVES_PER_KNOB * len(KNOBS)
+    step = np.maximum(np.ceil((hi - lo) / 4), 1.0)
+    move = 0
+    improved = np.zeros(n, dtype=bool)  # any improvement in the current sweep
+    while used < queries:
+        C = _round(budget, _move(best_A, step, lo, hi, move % n_moves))[None]
+        improved |= _take_better(best_A, best_s, C, _score_candidates(score, mapper, X, C))
+        used += 1
+        move += 1
+        if move % n_moves == 0:  # full sweep done: shrink the step on rows that did not improve
+            step = np.where(improved[:, None], step, np.maximum(np.floor(step / 2), 1.0))
+            improved[:] = False
+    return best_A

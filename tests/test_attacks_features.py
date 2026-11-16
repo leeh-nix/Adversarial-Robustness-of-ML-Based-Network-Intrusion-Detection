@@ -94,6 +94,30 @@ def test_pgd_is_deterministic_for_a_seed(setup):
     assert np.array_equal(a, b)
 
 
+def test_pgd_at_least_as_strong_as_random_search(setup):
+    """White-box PGD must not lose to the score-only search on the same rows and radius."""
+    mlp, X, box, feats = setup
+    for rung in ("r0", "r1"):
+        s_pgd = mlp.predict_scores(run(mlp, X, box, feats, rung, 0.5))
+        s_search = mlp.predict_scores(search(mlp, X, box, feats, rung, 0.5, queries=200))
+        assert s_pgd.mean() <= s_search.mean() + 0.01, (rung, s_pgd.mean(), s_search.mean())
+    small = mlp.predict_scores(run(mlp, X, box, feats, "r0", 0.1))
+    large = mlp.predict_scores(run(mlp, X, box, feats, "r0", 2.0))
+    assert (large < small).any()  # a larger radius really buys something
+
+
+def test_pgd_restores_model_state(binary_data, setup):
+    _, X, box, feats = setup
+    mlp = fit_mlp(binary_data, seed=0)  # own copy, so other tests see an untouched model
+    mlp.network.train()
+    params = list(mlp.network.parameters())
+    params[0].requires_grad_(False)
+    flags = [p.requires_grad for p in params]
+    run(mlp, X, box, feats, "r0", 0.5)
+    assert mlp.network.training
+    assert [p.requires_grad for p in params] == flags
+
+
 def test_random_search_never_worse_than_init(setup):
     mlp, X, box, feats = setup
     init = run(mlp, X, box, feats, "r0", 0.5)
