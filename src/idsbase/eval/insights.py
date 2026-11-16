@@ -65,7 +65,8 @@ DIRECTION_NAME = {
 }
 
 
-def _style() -> None:
+def style() -> None:
+    """Apply the shared light chart style (also used by the evasion report)."""
     plt.rcParams.update(
         {
             "figure.facecolor": SURFACE,
@@ -96,11 +97,17 @@ def _style() -> None:
     )
 
 
-def _save(fig, out: Path, name: str) -> str:
+def save_figure(fig, out: Path, name: str) -> str:
+    """Write ``fig`` to ``out/name`` at 150 dpi and close it; returns the file name."""
     out.mkdir(parents=True, exist_ok=True)
     fig.savefig(out / name, dpi=150, bbox_inches="tight")
     plt.close(fig)
     return name
+
+
+# Old private names stay valid so existing callers keep working.
+_style = style
+_save = save_figure
 
 
 # ------------------------------------------------------------------ pure helpers
