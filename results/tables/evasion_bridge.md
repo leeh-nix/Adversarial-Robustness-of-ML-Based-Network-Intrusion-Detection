@@ -2,16 +2,16 @@ Rates use the search sample for every method.
 
 | eps | model | rung | method | sample | rate (mean ± std) | n_detected | n_seeds | rho_used | linf_attempted | linf_evaded | l2_attempted | l2_evaded |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.1 | XGBoost | R0 | transfer | search | 0.9941 ± 0.0080 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
+| 0.1 | XGBoost | R0 | transfer | search | 0.9999 ± 0.0002 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
 | 0.1 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 13.21 | 13.21 |
-| 0.1 | XGBoost | R1 | transfer | search | 0.2587 ± 0.3003 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.656 | 8.37 |
-| 0.1 | XGBoost | R1 | search | search | 0.5347 ± 0.3653 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.836 | 8.754 |
+| 0.1 | XGBoost | R1 | transfer | search | 0.2623 ± 0.3030 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.656 | 8.37 |
+| 0.1 | XGBoost | R1 | search | search | 0.5509 ± 0.3815 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.836 | 8.753 |
 | 0.1 | XGBoost | R2 | transfer | search | 0.0005 ± 0.0002 | 2,467 | 3 | n/a | 2.038 | 2.678 | 2.082 | 3.316 |
 | 0.1 | XGBoost | R2 | search | search | 0.0007 ± 0.0005 | 2,467 | 3 | n/a | 1.692 | 2.365 | 1.776 | 2.9 |
-| 0.1 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | n/a | 14.64 | n/a |
-| 0.1 | Random Forest | R0 | search | search | 0.0020 ± 0.0014 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 12.4 | 11.85 |
+| 0.1 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.32 |
+| 0.1 | Random Forest | R0 | search | search | 0.2273 ± 0.0114 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 12.4 | 12.39 |
 | 0.1 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | n/a | 8.656 | n/a |
-| 0.1 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.813 | 8.408 |
+| 0.1 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 8.813 | 8.617 |
 | 0.1 | Random Forest | R2 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | n/a | 2.038 | n/a | 2.082 | n/a |
 | 0.1 | Random Forest | R2 | search | search | 0.0000 ± 0.0000 | 2,467 | 3 | n/a | 1.965 | n/a | 1.989 | n/a |
 | 0.1 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
@@ -20,16 +20,16 @@ Rates use the search sample for every method.
 | 0.1 | MLP | R1 | search | search | 0.9984 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 8.656 | 8.657 |
 | 0.1 | MLP | R2 | pgd | search | 0.0036 ± 0.0012 | 2,467 | 3 | n/a | 2.038 | 2.641 | 2.082 | 2.806 |
 | 0.1 | MLP | R2 | search | search | 0.0036 ± 0.0012 | 2,467 | 3 | n/a | 2.112 | 2.641 | 2.173 | 2.806 |
-| 0.5 | XGBoost | R0 | transfer | search | 0.9616 ± 0.0509 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.9 |
+| 0.5 | XGBoost | R0 | transfer | search | 0.9999 ± 0.0002 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.86 |
 | 0.5 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 14 | 14 |
-| 0.5 | XGBoost | R1 | transfer | search | 0.2736 ± 0.2524 | 2,467 | 3 | 2.373 | 2.373 | 2.35 | 9.474 | 9.102 |
-| 0.5 | XGBoost | R1 | search | search | 0.5682 ± 0.3770 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.322 | 9.223 |
+| 0.5 | XGBoost | R1 | transfer | search | 0.2750 ± 0.2521 | 2,467 | 3 | 2.373 | 2.373 | 2.35 | 9.474 | 9.102 |
+| 0.5 | XGBoost | R1 | search | search | 0.5705 ± 0.3752 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.322 | 9.221 |
 | 0.5 | XGBoost | R2 | transfer | search | 0.0009 ± 0.0006 | 2,467 | 3 | n/a | 2.268 | 3.087 | 2.787 | 3.928 |
 | 0.5 | XGBoost | R2 | search | search | 0.0036 ± 0.0021 | 2,467 | 3 | n/a | 1.783 | 2.252 | 2.634 | 2.486 |
-| 0.5 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | n/a | 15.86 | n/a |
-| 0.5 | Random Forest | R0 | search | search | 0.0020 ± 0.0014 | 2,467 | 3 | 2.373 | 2.176 | 2.162 | 12.62 | 11.85 |
+| 0.5 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.41 |
+| 0.5 | Random Forest | R0 | search | search | 0.2273 ± 0.0114 | 2,467 | 3 | 2.373 | 2.176 | 2.162 | 12.62 | 12.56 |
 | 0.5 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | n/a | 9.474 | n/a |
-| 0.5 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.409 | 8.408 |
+| 0.5 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.373 | 2.35 | 2.162 | 9.409 | 8.656 |
 | 0.5 | Random Forest | R2 | transfer | search | 0.0004 ± 0.0007 | 2,467 | 3 | n/a | 2.268 | 1.789 | 2.787 | 2.205 |
 | 0.5 | Random Forest | R2 | search | search | 0.0015 ± 0.0002 | 2,467 | 3 | n/a | 2.179 | 1.789 | 2.641 | 2.205 |
 | 0.5 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.86 |
@@ -38,16 +38,16 @@ Rates use the search sample for every method.
 | 0.5 | MLP | R1 | search | search | 0.9984 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 9.472 | 9.474 |
 | 0.5 | MLP | R2 | pgd | search | 0.2197 ± 0.0274 | 2,467 | 3 | n/a | 2.268 | 3.016 | 2.787 | 4.013 |
 | 0.5 | MLP | R2 | search | search | 0.2460 ± 0.0206 | 2,467 | 3 | n/a | 2.212 | 3.115 | 2.88 | 4.433 |
-| 2 | XGBoost | R0 | transfer | search | 0.9922 ± 0.0136 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.73 |
+| 2 | XGBoost | R0 | transfer | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.72 |
 | 2 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.409 | 2.409 | 15.23 | 15.23 |
-| 2 | XGBoost | R1 | transfer | search | 0.3021 ± 0.2179 | 2,467 | 3 | 2.8 | 2.8 | 2.764 | 10.8 | 10.67 |
-| 2 | XGBoost | R1 | search | search | 0.5737 ± 0.3721 | 2,467 | 3 | 2.8 | 2.764 | 2.764 | 10.48 | 10.37 |
+| 2 | XGBoost | R1 | transfer | search | 0.3032 ± 0.2179 | 2,467 | 3 | 2.8 | 2.8 | 2.764 | 10.8 | 10.67 |
+| 2 | XGBoost | R1 | search | search | 0.5757 ± 0.3706 | 2,467 | 3 | 2.8 | 2.764 | 2.764 | 10.48 | 10.37 |
 | 2 | XGBoost | R2 | transfer | search | 0.0039 ± 0.0018 | 2,467 | 3 | n/a | 2.633 | 2.231 | 4.825 | 3.762 |
 | 2 | XGBoost | R2 | search | search | 0.0257 ± 0.0076 | 2,467 | 3 | n/a | 2.706 | 1.873 | 4.857 | 3.036 |
-| 2 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | n/a | 17.72 | n/a |
-| 2 | Random Forest | R0 | search | search | 0.0022 ± 0.0013 | 2,467 | 3 | 2.8 | 2.176 | 2.162 | 12.74 | 12.01 |
+| 2 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.02 |
+| 2 | Random Forest | R0 | search | search | 0.2274 ± 0.0116 | 2,467 | 3 | 2.8 | 2.176 | 2.176 | 12.74 | 12.62 |
 | 2 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | n/a | 10.8 | n/a |
-| 2 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.8 | 2.764 | 2.35 | 10.65 | 8.408 |
+| 2 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.8 | 2.764 | 2.162 | 10.65 | 8.656 |
 | 2 | Random Forest | R2 | transfer | search | 0.0043 ± 0.0009 | 2,467 | 3 | n/a | 2.633 | 2.029 | 4.825 | 3.748 |
 | 2 | Random Forest | R2 | search | search | 0.0049 ± 0.0000 | 2,467 | 3 | n/a | 2.569 | 1.94 | 3.836 | 3.014 |
 | 2 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.72 |

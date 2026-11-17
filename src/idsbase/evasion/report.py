@@ -109,6 +109,37 @@ def on_search_sample(records: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
+def with_nested_radius(records: pd.DataFrame) -> pd.DataFrame:
+    """Matched-size (``rho_bridge``) rows credited with evasions found at a smaller radius.
+
+    The R0/R1 balls are nested: an adversarial row found at radius ``rho`` is also allowed at any
+    radius ``rho_used >= rho``. The matched-size attack is a separate run with its own starting
+    point and can miss a flow the smaller-radius run evaded (score-based search on the forest
+    depends heavily on where it starts). So a bridge row counts as evaded when the same seed,
+    model, rung, method and flow was evaded at any ``rho <= rho_used``. Sizes and scores of the
+    row are left as they were.
+    """
+    if records.empty or "rho_used" not in records.columns:
+        return records
+    is_br = (records["budget_kind"] == "rho_bridge").to_numpy()
+    plain = records[records["budget_kind"] == "rho"]
+    if not is_br.any() or plain.empty:
+        return records
+    key = ["seed", "model", "rung", "method", "cls", "row_id"]
+    flags = [c for c in ("evaded_fpr001", "evaded_maxf1") if c in records.columns]
+    out = records.copy()
+    idx = pd.MultiIndex.from_frame(out[key])
+    for rho, g in plain.groupby("budget"):
+        applies = is_br & (out["rho_used"].to_numpy() >= float(rho))
+        if not applies.any():
+            continue
+        for flag in flags:
+            won = pd.MultiIndex.from_frame(g.loc[g[flag].astype(bool), key])
+            hit = applies & idx.isin(won)
+            out.loc[hit, flag] = True
+    return out
+
+
 def _sorted(df: pd.DataFrame) -> pd.DataFrame:
     """Stable, readable row order: model, class (data order), rung, method, budget."""
     order = {
@@ -1066,6 +1097,9 @@ GUIDE = {
         "For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardised input "
         "space, for attempted flows and for successful ones) and the R0/R1 evasion rate when the "
         "radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison. "
+        "A flow already evaded at a smaller radius of the headline table counts as evaded here "
+        "too, because that edited flow is also allowed at the larger radius (the sizes shown are "
+        "those of the matched-radius run itself). "
         "All numbers use the search sample; the first table puts the methods side by side and "
         "names the best of the methods all three rungs share (`best_method`), the second has the "
         "sizes per method."
@@ -1173,7 +1207,7 @@ def _embed(df: pd.DataFrame) -> str:
 # ------------------------------------------------------------------ driver
 def build_evasion_report(paths: Paths, name: str) -> None:
     run = paths.evasion / name
-    records = pd.read_parquet(run / "records.parquet")
+    records = with_nested_radius(pd.read_parquet(run / "records.parquet"))
     meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
     tuning = json.loads((run / "tuning.json").read_text(encoding="utf-8"))
     tables, fig_dir = paths.tables, paths.figures / "evasion"

@@ -91,7 +91,7 @@ Each row is one model, rung, method and budget, with all attack classes pooled. 
 | MLP | R2 | search | eps | 0.5 | search | 0.2460 ± 0.0206 | 2,467 | 3 | True | n/a | n/a |
 | MLP | R2 | search | eps | 2 | search | 0.6880 ± 0.0285 | 2,467 | 3 | True | n/a | n/a |
 
-**Reading.** At each rung's largest budget (R0/R1 at radius ρ = 2; R2 at overhead ε = 2; different units, so this sentence does not compare rungs), using each rung's best method, the share of detected attack flows that evaded was XGBoost: R0 100.0%, R1 26.6%, R2 2.6%; Random Forest: R0 22.7%, R1 0.4%, R2 0.5%; MLP: R0 99.9%, R1 99.8%, R2 68.8%. At matched perturbation size (R2 at ε = 2, median L-inf 2.80; R0/R1 given that radius; best method per rung, on 3 seeds and 2,467 detected flows per model and seed; every rung uses the same methods), counting models, against R0, R2 evaded fewer flows for 2 of 3 models, about the same (within 1 point) for 1 and more for 0; against R1, R2 evaded fewer flows for 2 of 3 models, about the same (within 1 point) for 1 and more for 0. Both comparisons use the smaller search sample for every method, so that all methods are judged on the same flows; they are noisier than the full-sample gradient and transfer rates (the `full` columns of the headline table).
+**Reading.** At each rung's largest budget (R0/R1 at radius ρ = 2; R2 at overhead ε = 2; different units, so this sentence does not compare rungs), using each rung's best method, the share of detected attack flows that evaded was XGBoost: R0 100.0%, R1 26.6%, R2 2.6%; Random Forest: R0 22.7%, R1 0.4%, R2 0.5%; MLP: R0 99.9%, R1 99.8%, R2 68.8%. At matched perturbation size (R2 at ε = 2, median L-inf 2.80; R0/R1 given that radius; best method per rung, on 3 seeds and 2,467 detected flows per model and seed; every rung uses the same methods), counting models, against R0, R2 evaded fewer flows for 3 of 3 models, about the same (within 1 point) for 0 and more for 0; against R1, R2 evaded fewer flows for 2 of 3 models, about the same (within 1 point) for 1 and more for 0. Both comparisons use the smaller search sample for every method, so that all methods are judged on the same flows; they are noisier than the full-sample gradient and transfer rates (the `full` columns of the headline table).
 
 Transfer rows (an example tuned against the MLP and then tried on a tree model) need not rise with the budget: an example tuned at a larger radius can transfer worse. On seeds 1 and 2, transfer rows include flows that seed's MLP did not detect; those are passed on unmodified and count as transfer failures.
 
@@ -162,33 +162,33 @@ R2 at the largest eps for each model's best R2 method, split by attack class, on
 
 ### R0, R1 and R2 at matched size
 
-For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardised input space, for attempted flows and for successful ones) and the R0/R1 evasion rate when the radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison. All numbers use the search sample; the first table puts the methods side by side and names the best of the methods all three rungs share (`best_method`), the second has the sizes per method.
+For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardised input space, for attempted flows and for successful ones) and the R0/R1 evasion rate when the radius is set to R2's median L-inf (`rho_used`). This is the like-for-like comparison. A flow already evaded at a smaller radius of the headline table counts as evaded here too, because that edited flow is also allowed at the larger radius (the sizes shown are those of the matched-radius run itself). All numbers use the search sample; the first table puts the methods side by side and names the best of the methods all three rungs share (`best_method`), the second has the sizes per method.
 
 | eps | model | rung | rho_used | pgd rate (mean ± std) | transfer rate (mean ± std) | search rate (mean ± std) | best_method |
 |---|---|---|---|---|---|---|---|
-| 0.1 | XGBoost | R0 | 2.162 | n/a | 0.9941 ± 0.0080 | 1.0000 ± 0.0000 | search |
-| 0.1 | XGBoost | R1 | 2.162 | n/a | 0.2587 ± 0.3003 | 0.5347 ± 0.3653 | search |
+| 0.1 | XGBoost | R0 | 2.162 | n/a | 0.9999 ± 0.0002 | 1.0000 ± 0.0000 | search |
+| 0.1 | XGBoost | R1 | 2.162 | n/a | 0.2623 ± 0.3030 | 0.5509 ± 0.3815 | search |
 | 0.1 | XGBoost | R2 | n/a | n/a | 0.0005 ± 0.0002 | 0.0007 ± 0.0005 | search |
-| 0.1 | Random Forest | R0 | 2.162 | n/a | 0.0000 ± 0.0000 | 0.0020 ± 0.0014 | search |
-| 0.1 | Random Forest | R1 | 2.162 | n/a | 0.0000 ± 0.0000 | 0.0004 ± 0.0004 | search |
+| 0.1 | Random Forest | R0 | 2.162 | n/a | 0.0601 ± 0.0078 | 0.2273 ± 0.0114 | search |
+| 0.1 | Random Forest | R1 | 2.162 | n/a | 0.0000 ± 0.0000 | 0.0042 ± 0.0012 | search |
 | 0.1 | Random Forest | R2 | n/a | n/a | 0.0000 ± 0.0000 | 0.0000 ± 0.0000 | transfer |
 | 0.1 | MLP | R0 | 2.162 | 0.9988 ± 0.0000 | n/a | 0.9988 ± 0.0000 | pgd |
 | 0.1 | MLP | R1 | 2.162 | 0.9984 ± 0.0000 | n/a | 0.9984 ± 0.0000 | pgd |
 | 0.1 | MLP | R2 | n/a | 0.0036 ± 0.0012 | n/a | 0.0036 ± 0.0012 | pgd |
-| 0.5 | XGBoost | R0 | 2.373 | n/a | 0.9616 ± 0.0509 | 1.0000 ± 0.0000 | search |
-| 0.5 | XGBoost | R1 | 2.373 | n/a | 0.2736 ± 0.2524 | 0.5682 ± 0.3770 | search |
+| 0.5 | XGBoost | R0 | 2.373 | n/a | 0.9999 ± 0.0002 | 1.0000 ± 0.0000 | search |
+| 0.5 | XGBoost | R1 | 2.373 | n/a | 0.2750 ± 0.2521 | 0.5705 ± 0.3752 | search |
 | 0.5 | XGBoost | R2 | n/a | n/a | 0.0009 ± 0.0006 | 0.0036 ± 0.0021 | search |
-| 0.5 | Random Forest | R0 | 2.373 | n/a | 0.0000 ± 0.0000 | 0.0020 ± 0.0014 | search |
-| 0.5 | Random Forest | R1 | 2.373 | n/a | 0.0000 ± 0.0000 | 0.0004 ± 0.0004 | search |
+| 0.5 | Random Forest | R0 | 2.373 | n/a | 0.0601 ± 0.0078 | 0.2273 ± 0.0114 | search |
+| 0.5 | Random Forest | R1 | 2.373 | n/a | 0.0000 ± 0.0000 | 0.0042 ± 0.0012 | search |
 | 0.5 | Random Forest | R2 | n/a | n/a | 0.0004 ± 0.0007 | 0.0015 ± 0.0002 | search |
 | 0.5 | MLP | R0 | 2.373 | 0.9988 ± 0.0000 | n/a | 0.9988 ± 0.0000 | pgd |
 | 0.5 | MLP | R1 | 2.373 | 0.9984 ± 0.0000 | n/a | 0.9984 ± 0.0000 | pgd |
 | 0.5 | MLP | R2 | n/a | 0.2197 ± 0.0274 | n/a | 0.2460 ± 0.0206 | search |
-| 2 | XGBoost | R0 | 2.8 | n/a | 0.9922 ± 0.0136 | 1.0000 ± 0.0000 | search |
-| 2 | XGBoost | R1 | 2.8 | n/a | 0.3021 ± 0.2179 | 0.5737 ± 0.3721 | search |
+| 2 | XGBoost | R0 | 2.8 | n/a | 1.0000 ± 0.0000 | 1.0000 ± 0.0000 | transfer |
+| 2 | XGBoost | R1 | 2.8 | n/a | 0.3032 ± 0.2179 | 0.5757 ± 0.3706 | search |
 | 2 | XGBoost | R2 | n/a | n/a | 0.0039 ± 0.0018 | 0.0257 ± 0.0076 | search |
-| 2 | Random Forest | R0 | 2.8 | n/a | 0.0000 ± 0.0000 | 0.0022 ± 0.0013 | search |
-| 2 | Random Forest | R1 | 2.8 | n/a | 0.0000 ± 0.0000 | 0.0004 ± 0.0004 | search |
+| 2 | Random Forest | R0 | 2.8 | n/a | 0.0601 ± 0.0078 | 0.2274 ± 0.0116 | search |
+| 2 | Random Forest | R1 | 2.8 | n/a | 0.0000 ± 0.0000 | 0.0042 ± 0.0012 | search |
 | 2 | Random Forest | R2 | n/a | n/a | 0.0043 ± 0.0009 | 0.0049 ± 0.0000 | search |
 | 2 | MLP | R0 | 2.8 | 0.9988 ± 0.0000 | n/a | 0.9988 ± 0.0000 | pgd |
 | 2 | MLP | R1 | 2.8 | 0.9984 ± 0.0000 | n/a | 0.9984 ± 0.0000 | pgd |
@@ -196,16 +196,16 @@ For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardi
 
 | eps | model | rung | method | sample | rate (mean ± std) | n_detected | n_seeds | rho_used | linf_attempted | linf_evaded | l2_attempted | l2_evaded |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.1 | XGBoost | R0 | transfer | search | 0.9941 ± 0.0080 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
+| 0.1 | XGBoost | R0 | transfer | search | 0.9999 ± 0.0002 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
 | 0.1 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 13.21 | 13.21 |
-| 0.1 | XGBoost | R1 | transfer | search | 0.2587 ± 0.3003 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.656 | 8.37 |
-| 0.1 | XGBoost | R1 | search | search | 0.5347 ± 0.3653 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.836 | 8.754 |
+| 0.1 | XGBoost | R1 | transfer | search | 0.2623 ± 0.3030 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.656 | 8.37 |
+| 0.1 | XGBoost | R1 | search | search | 0.5509 ± 0.3815 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.836 | 8.753 |
 | 0.1 | XGBoost | R2 | transfer | search | 0.0005 ± 0.0002 | 2,467 | 3 | n/a | 2.038 | 2.678 | 2.082 | 3.316 |
 | 0.1 | XGBoost | R2 | search | search | 0.0007 ± 0.0005 | 2,467 | 3 | n/a | 1.692 | 2.365 | 1.776 | 2.9 |
-| 0.1 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | n/a | 14.64 | n/a |
-| 0.1 | Random Forest | R0 | search | search | 0.0020 ± 0.0014 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 12.4 | 11.85 |
+| 0.1 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.32 |
+| 0.1 | Random Forest | R0 | search | search | 0.2273 ± 0.0114 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 12.4 | 12.39 |
 | 0.1 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | n/a | 8.656 | n/a |
-| 0.1 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.162 | 2.162 | 2.108 | 8.813 | 8.408 |
+| 0.1 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 8.813 | 8.617 |
 | 0.1 | Random Forest | R2 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | n/a | 2.038 | n/a | 2.082 | n/a |
 | 0.1 | Random Forest | R2 | search | search | 0.0000 ± 0.0000 | 2,467 | 3 | n/a | 1.965 | n/a | 1.989 | n/a |
 | 0.1 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 14.64 | 14.64 |
@@ -214,16 +214,16 @@ For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardi
 | 0.1 | MLP | R1 | search | search | 0.9984 ± 0.0000 | 2,467 | 3 | 2.162 | 2.162 | 2.162 | 8.656 | 8.657 |
 | 0.1 | MLP | R2 | pgd | search | 0.0036 ± 0.0012 | 2,467 | 3 | n/a | 2.038 | 2.641 | 2.082 | 2.806 |
 | 0.1 | MLP | R2 | search | search | 0.0036 ± 0.0012 | 2,467 | 3 | n/a | 2.112 | 2.641 | 2.173 | 2.806 |
-| 0.5 | XGBoost | R0 | transfer | search | 0.9616 ± 0.0509 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.9 |
+| 0.5 | XGBoost | R0 | transfer | search | 0.9999 ± 0.0002 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.86 |
 | 0.5 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 14 | 14 |
-| 0.5 | XGBoost | R1 | transfer | search | 0.2736 ± 0.2524 | 2,467 | 3 | 2.373 | 2.373 | 2.35 | 9.474 | 9.102 |
-| 0.5 | XGBoost | R1 | search | search | 0.5682 ± 0.3770 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.322 | 9.223 |
+| 0.5 | XGBoost | R1 | transfer | search | 0.2750 ± 0.2521 | 2,467 | 3 | 2.373 | 2.373 | 2.35 | 9.474 | 9.102 |
+| 0.5 | XGBoost | R1 | search | search | 0.5705 ± 0.3752 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.322 | 9.221 |
 | 0.5 | XGBoost | R2 | transfer | search | 0.0009 ± 0.0006 | 2,467 | 3 | n/a | 2.268 | 3.087 | 2.787 | 3.928 |
 | 0.5 | XGBoost | R2 | search | search | 0.0036 ± 0.0021 | 2,467 | 3 | n/a | 1.783 | 2.252 | 2.634 | 2.486 |
-| 0.5 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | n/a | 15.86 | n/a |
-| 0.5 | Random Forest | R0 | search | search | 0.0020 ± 0.0014 | 2,467 | 3 | 2.373 | 2.176 | 2.162 | 12.62 | 11.85 |
+| 0.5 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.41 |
+| 0.5 | Random Forest | R0 | search | search | 0.2273 ± 0.0114 | 2,467 | 3 | 2.373 | 2.176 | 2.162 | 12.62 | 12.56 |
 | 0.5 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | n/a | 9.474 | n/a |
-| 0.5 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.373 | 2.35 | 2.35 | 9.409 | 8.408 |
+| 0.5 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.373 | 2.35 | 2.162 | 9.409 | 8.656 |
 | 0.5 | Random Forest | R2 | transfer | search | 0.0004 ± 0.0007 | 2,467 | 3 | n/a | 2.268 | 1.789 | 2.787 | 2.205 |
 | 0.5 | Random Forest | R2 | search | search | 0.0015 ± 0.0002 | 2,467 | 3 | n/a | 2.179 | 1.789 | 2.641 | 2.205 |
 | 0.5 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 15.86 | 15.86 |
@@ -232,16 +232,16 @@ For each eps, R2's perturbation size (median L-inf and L2 in the MLP's standardi
 | 0.5 | MLP | R1 | search | search | 0.9984 ± 0.0000 | 2,467 | 3 | 2.373 | 2.373 | 2.373 | 9.472 | 9.474 |
 | 0.5 | MLP | R2 | pgd | search | 0.2197 ± 0.0274 | 2,467 | 3 | n/a | 2.268 | 3.016 | 2.787 | 4.013 |
 | 0.5 | MLP | R2 | search | search | 0.2460 ± 0.0206 | 2,467 | 3 | n/a | 2.212 | 3.115 | 2.88 | 4.433 |
-| 2 | XGBoost | R0 | transfer | search | 0.9922 ± 0.0136 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.73 |
+| 2 | XGBoost | R0 | transfer | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.72 |
 | 2 | XGBoost | R0 | search | search | 1.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.409 | 2.409 | 15.23 | 15.23 |
-| 2 | XGBoost | R1 | transfer | search | 0.3021 ± 0.2179 | 2,467 | 3 | 2.8 | 2.8 | 2.764 | 10.8 | 10.67 |
-| 2 | XGBoost | R1 | search | search | 0.5737 ± 0.3721 | 2,467 | 3 | 2.8 | 2.764 | 2.764 | 10.48 | 10.37 |
+| 2 | XGBoost | R1 | transfer | search | 0.3032 ± 0.2179 | 2,467 | 3 | 2.8 | 2.8 | 2.764 | 10.8 | 10.67 |
+| 2 | XGBoost | R1 | search | search | 0.5757 ± 0.3706 | 2,467 | 3 | 2.8 | 2.764 | 2.764 | 10.48 | 10.37 |
 | 2 | XGBoost | R2 | transfer | search | 0.0039 ± 0.0018 | 2,467 | 3 | n/a | 2.633 | 2.231 | 4.825 | 3.762 |
 | 2 | XGBoost | R2 | search | search | 0.0257 ± 0.0076 | 2,467 | 3 | n/a | 2.706 | 1.873 | 4.857 | 3.036 |
-| 2 | Random Forest | R0 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | n/a | 17.72 | n/a |
-| 2 | Random Forest | R0 | search | search | 0.0022 ± 0.0013 | 2,467 | 3 | 2.8 | 2.176 | 2.162 | 12.74 | 12.01 |
+| 2 | Random Forest | R0 | transfer | search | 0.0601 ± 0.0078 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.02 |
+| 2 | Random Forest | R0 | search | search | 0.2274 ± 0.0116 | 2,467 | 3 | 2.8 | 2.176 | 2.176 | 12.74 | 12.62 |
 | 2 | Random Forest | R1 | transfer | search | 0.0000 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | n/a | 10.8 | n/a |
-| 2 | Random Forest | R1 | search | search | 0.0004 ± 0.0004 | 2,467 | 3 | 2.8 | 2.764 | 2.35 | 10.65 | 8.408 |
+| 2 | Random Forest | R1 | search | search | 0.0042 ± 0.0012 | 2,467 | 3 | 2.8 | 2.764 | 2.162 | 10.65 | 8.656 |
 | 2 | Random Forest | R2 | transfer | search | 0.0043 ± 0.0009 | 2,467 | 3 | n/a | 2.633 | 2.029 | 4.825 | 3.748 |
 | 2 | Random Forest | R2 | search | search | 0.0049 ± 0.0000 | 2,467 | 3 | n/a | 2.569 | 1.94 | 3.836 | 3.014 |
 | 2 | MLP | R0 | pgd | search | 0.9988 ± 0.0000 | 2,467 | 3 | 2.8 | 2.8 | 2.8 | 17.72 | 17.72 |

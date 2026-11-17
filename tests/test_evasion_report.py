@@ -15,7 +15,28 @@ from idsbase.evasion.report import (
     headline_reading,
     on_search_sample,
     out_of_box_shares,
+    with_nested_radius,
 )
+
+
+def test_bridge_rows_inherit_evasions_from_smaller_radii_only():
+    rows = (
+        _rows("rf", 0, "r0", "search", "rho", 0.5, "na", "bot", 4)
+        + _rows("rf", 0, "r0", "search", "rho", 2.0, "na", "bot", 7)  # above rho_used = 1.5
+        + _rows("rf", 0, "r0", "search", "rho_bridge", 0.1, "na", "bot", 1)
+        + _rows("rf", 1, "r0", "search", "rho_bridge", 0.1, "na", "bot", 1)  # other seed
+        + _rows("rf", 0, "r1", "search", "rho_bridge", 0.1, "na", "bot", 1)  # other rung
+    )
+    rec = _frame(rows)
+    out = with_nested_radius(rec)
+    br = out[out.budget_kind == "rho_bridge"]
+    got = br.groupby(["seed", "rung"]).evaded_fpr001.sum().to_dict()
+    assert got == {(0, "r0"): 4, (1, "r0"): 1, (0, "r1"): 1}
+    assert br[(br.seed == 0) & (br.rung == "r0")].evaded_maxf1.sum() == 4
+    plain = out.budget_kind == "rho"
+    assert out[plain].equals(rec[plain])
+    assert rec[rec.budget_kind == "rho_bridge"].evaded_fpr001.sum() == 3  # input untouched
+
 
 N = 10  # flows per class in the hand-built frames
 
