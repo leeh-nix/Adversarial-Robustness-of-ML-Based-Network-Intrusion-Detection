@@ -45,6 +45,15 @@ class LogStandardiser:
             out[:, j] = (col - self.mean_[j]) / self.std_[j]
         return out
 
+    def inverse_transform(self, Z: np.ndarray) -> np.ndarray:
+        """Map standardised values back to raw features (float64).
+
+        Undo the standardise step, then undo signed-log1p with ``sign(z) * expm1(|z|)``.
+        """
+        Z = np.asarray(Z, dtype=np.float64)
+        log_space = Z * self.std_ + self.mean_
+        return np.sign(log_space) * np.expm1(np.abs(log_space))
+
     def to_dict(self) -> dict:
         return {
             "transform": TRANSFORM_NAME,

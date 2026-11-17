@@ -60,3 +60,7 @@ def test_paths_default_uses_env_then_repo_root(tmp_path, monkeypatch):
     assert Paths.default().root == tmp_path
     monkeypatch.delenv("IDS_ROOT")
     assert Paths.default().root == REPO_ROOT
+
+
+def test_paths_evasion(tmp_path):
+    assert Paths(tmp_path).evasion == tmp_path / "results" / "evasion"

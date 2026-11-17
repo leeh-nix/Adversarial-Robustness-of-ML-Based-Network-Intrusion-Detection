@@ -51,3 +51,20 @@ def test_dict_round_trip():
     t2 = LogStandardiser.from_dict(t.to_dict())
     assert np.array_equal(t.transform(X), t2.transform(X))
     assert t2.n_fit_rows == 3
+
+
+def test_inverse_transform_round_trips():
+    rng = np.random.default_rng(0)
+    X = np.concatenate([rng.normal(0, 1e4, (200, 5)), np.zeros((200, 1))], axis=1)
+    t = LogStandardiser().fit(X)
+    # transform() returns float32 (what the MLP eats), which alone loses ~1e-7 in log space and
+    # ~1e-6 after expm1. Build the standardised values in float64 to test the maths exactly.
+    Z = (_slog(X) - t.mean_) / t.std_
+    np.testing.assert_allclose(t.inverse_transform(Z), X, rtol=1e-9, atol=1e-6)
+
+
+def test_inverse_transform_of_float32_transform_is_close():
+    rng = np.random.default_rng(1)
+    X = rng.normal(0, 1e4, (200, 4))
+    t = LogStandardiser().fit(X)
+    np.testing.assert_allclose(t.inverse_transform(t.transform(X)), X, rtol=1e-4, atol=1e-2)

@@ -1,0 +1,22 @@
+# Small end-to-end run on the real models, to check the pipeline before the full run.
+name: smoke
+seeds: [0]
+per_class: 20
+search_per_class: 10
+tune_per_class: 10
+sample_seed: 0
+eps: [0.1, 0.5, 2.0]
+rho: [0.1, 0.5, 2.0]
+variants: [hold, stretch]
+stretch_seeds: [0]
+queries: 50
+pgd:
+  steps: 10
+  restarts: 2
+  step_frac: 0.1
+budget:
+  byte_floor_per_packet: 64
+  time_floor_us: 1000
+  mss: 1460
+  max_duration_us: 119999999
+  default_gap_us: 1000

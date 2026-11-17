@@ -62,7 +62,7 @@ Entry point: `python scripts/train.py --config configs/<name>.yaml --seed <n>`.
 
 **Preprocessing**
 - XGBoost, Random Forest: raw features.
-- MLP: `log1p` on non-negative heavy-tailed features, then standardisation. Transform **fitted on training rows only**; saved alongside the model. Negative values (if any survive cleaning) are handled explicitly and documented, not silently clipped.
+- MLP: signed-log1p (`sign(x)·log1p(|x|)`) on every column, then standardisation with the train mean/std. Transform **fitted on training rows only**; saved alongside the model. Negative values are handled by the sign term, not clipped.
 
 **Class imbalance:** XGBoost `scale_pos_weight` (binary) / per-sample weights (multiclass); Random Forest `class_weight="balanced"`; MLP weighted loss.
 

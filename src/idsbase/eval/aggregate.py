@@ -55,7 +55,7 @@ def compare(orig: list[float], corr: list[float]) -> dict:
     }
 
 
-def _thresholds(val: pd.DataFrame) -> dict[str, float]:
+def thresholds(val: pd.DataFrame) -> dict[str, float]:
     """Validation-only operating points; NaN when validation cannot define one."""
     out = {}
     for key, fn in (("maxf1", threshold_max_f1), ("fpr001", threshold_at_fpr)):
@@ -70,7 +70,7 @@ def _binary_block(val: pd.DataFrame, test: pd.DataFrame, holdout: bool) -> dict[
     y, s = test["y_true"].to_numpy(), test["score"].to_numpy()
     nan = float("nan")
     out = dict(ranking_metrics(y, s))
-    for op, thr in _thresholds(val).items():
+    for op, thr in thresholds(val).items():
         defined = not np.isnan(thr)
         m = binary_metrics(y, s, thr) if defined else {}
         for k in BINARY_METRICS:
@@ -112,7 +112,7 @@ def evaluate_run(run_dir: Path) -> dict:
     val = pd.read_parquet(run_dir / "val_predictions.parquet")
     test = pd.read_parquet(run_dir / "test_predictions.parquet")
     if cfg["task"] == "binary":
-        undefined = [op for op, t in _thresholds(val).items() if np.isnan(t)]
+        undefined = [op for op, t in thresholds(val).items() if np.isnan(t)]
         if undefined:
             warnings.warn(
                 f"{run_dir.name}: validation cannot define operating point(s) {undefined}; "

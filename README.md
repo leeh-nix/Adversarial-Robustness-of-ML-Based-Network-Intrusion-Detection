@@ -79,6 +79,14 @@ uv run python scripts/evaluate.py       # tables, figures, REPORT.md from result
 uv run python scripts/insights.py       # 7 insight figures in results/figures/insights/ (t-SNE takes a few minutes)
 ```
 
+Project 2 (evasion of the trained detectors) has its own two steps; the report step only reads the
+finished run, it never attacks anything:
+
+```
+uv run python scripts/evade.py --config <evasion config yaml>    # writes results/evasion/<name>/
+uv run python scripts/evasion_report.py --name default           # tables, figures, EVASION.md
+```
+
 Seed 0 does the hyper-parameter grid search (chosen on the validation set); seeds 1 and 2
 reuse seed 0's chosen parameters, so run seed 0 first.
 
@@ -89,6 +97,8 @@ reuse seed 0's chosen parameters, so run seed 0 first.
 - `results/runs/<config>__seed<N>/`: model, validation/test predictions, `meta.json` (git commit, manifest hash, chosen parameters, features)
 - `results/tables/`, `results/figures/`, `results/REPORT.md`: the evaluation (open `REPORT.md` first)
 - `results/figures/insights/`, `results/INSIGHTS.md`: seven explanatory figures and how to read them
+- `results/evasion/<name>/`: per-flow evasion records, `meta.json`, `tuning.json` (git-ignored)
+- `results/tables/evasion_*.csv|md`, `results/figures/evasion/`, `results/EVASION.md`: the evasion report (open `EVASION.md` first)
 
 ## How long things take
 

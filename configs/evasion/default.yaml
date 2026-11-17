@@ -1,0 +1,22 @@
+# Full evasion experiment (spec section 7). Final numbers: test sample, model seeds 0-2.
+name: default
+seeds: [0, 1, 2]
+per_class: 1000          # full sample (gradient and transfer attacks)
+search_per_class: 300    # score-based searches run on this subsample
+tune_per_class: 200      # validation flows used to fix the attack settings
+sample_seed: 0
+eps: [0.1, 0.5, 2.0]     # R2 budgets
+rho: [0.1, 0.5, 2.0]     # R0/R1 radii, standardised units
+variants: [hold, stretch]
+stretch_seeds: [0, 1, 2]
+queries: 2000            # score queries per flow for score-based attacks
+pgd:
+  steps: 100
+  restarts: 5
+  step_frac: 0.1
+budget:
+  byte_floor_per_packet: 64
+  time_floor_us: 1000
+  mss: 1460
+  max_duration_us: 119999999
+  default_gap_us: 1000

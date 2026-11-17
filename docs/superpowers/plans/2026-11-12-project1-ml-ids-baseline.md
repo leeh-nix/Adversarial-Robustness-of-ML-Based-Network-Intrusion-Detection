@@ -30,7 +30,7 @@
 
 1. **Web-attack labels in the original CSVs are cp1252-encoded** (`Web Attack \x96 Brute Force`, or `�` once decoded as UTF-8). Expected: every variant maps to the same canonical class. Pinned in Task 4.
 2. **Zero-variance features** (several CICIDS2017 flag counts are always 0). Expected: the MLP transform outputs 0, never NaN or inf. Pinned in Task 9.
-3. **Negative feature values** (e.g. `init_win_bytes_*` = -1, negative durations in the original). Expected: no `log1p` on that column, no NaN, recorded in the transform. Pinned in Task 9.
+3. **Negative feature values** (e.g. `init_win_bytes_*` = -1, negative durations in the original). Expected: signed-log1p (`sign(x)·log1p(|x|)`) keeps them finite and sign-preserving, no NaN. Pinned in Task 9.
 4. **A class missing from one version or split** (cross-evaluation, rare classes). Expected: multiclass metrics run with zero-support classes reported as support 0, no crash, and identical class columns across versions. Pinned in Task 7.
 5. **Tied scores at the FPR threshold** (trees often output identical scores for many benign rows). Expected: the chosen threshold keeps validation FPR ≤ 0.001 even with ties. Pinned in Task 7.
 
@@ -444,7 +444,7 @@ def test_balanced_weights():
 
 **Interfaces:**
 - Produces:
-  - `LogStandardiser`: `fit(X_train) -> self` (per column: `log1p` only if the train minimum is ≥ 0, recorded in `log_cols: np.ndarray[bool]`; then mean and std; std == 0 → treated as 1); `transform(X) -> np.ndarray[float32]` (validation and test values below 0 in a log column are clipped to 0 before `log1p`, counted in `clipped_last: int`); `to_dict()` / `from_dict()`; attributes `mean_`, `std_`, `n_fit_rows`.
+  - `LogStandardiser`: `fit(X_train) -> self` (signed-log1p, `sign(x)·log1p(|x|)`, on every column; then train mean and std; std == 0 → treated as 1); `transform(X) -> np.ndarray[float32]` (same signed-log1p on every column, then standardise with the fitted mean/std; no clipping); `to_dict()` / `from_dict()`; attributes `mean_`, `std_`, `n_fit_rows`.
   - `MLPModel` implementing `Model`: owns a `LogStandardiser` fitted inside `fit` on `X_train` only; network `Linear(d,256)-ReLU-Dropout-Linear(256,128)-ReLU-Dropout-Linear(128,out)`, where `out = 1` for binary and `n_classes` otherwise; loss `BCEWithLogitsLoss(pos_weight=neg/pos)` or `CrossEntropyLoss(weight=balanced_class_weights)`; Adam(`lr`); `torch.manual_seed(seed)`, a seeded DataLoader generator, `torch.use_deterministic_algorithms(True)`; early stopping on validation loss with `patience`, restoring the best weights; `fitted_params["epochs_trained"]`. Saves `state_dict` + transform dict + params as `mlp.pt` + `mlp.json`.
 
 - [ ] **Step 1: Write failing tests**

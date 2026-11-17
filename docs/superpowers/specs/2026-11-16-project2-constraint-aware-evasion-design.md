@@ -120,10 +120,12 @@ contract the mapping must preserve (enforced by tests):
   `= SS + 2p·bf + na·p²` where `SS = (nf−1)·std² + nf·mean²`. `max += p`. `min += p` only if
   `na = nf`, else unchanged. If `na = 0`, padding has no effect.
 - *Delay `d`*: `fwd_iat_total += (nf−1)·d`; `fwd_iat_mean, max, min += d`; `fwd_iat_std`
-  unchanged. `flow_duration += (nf−1)·d`. If `nf = 1`, delay has no effect.
+  unchanged. `flow_duration += (nf−1)·d`. If `nf = 1`, delay has no effect. The delay is inserted just
+  before each forward packet after the first; reply packets keep their offset from the forward
+  packet they follow.
 - *Extra packets `k, q`*: appended after the last forward packet, each one gap `g` after the
   previous. `nf += k`, `na += k`, `bf += k·q`, `SS += k·q²`, forward `max = max(max, q)`,
-  `min = min(min, q)` when `na = nf` else unchanged. `fwd_iat_total += k·g`, mean unchanged,
+  `min = min(min, q)` (when `na < nf` the minimum is already 0, so this changes nothing). `fwd_iat_total += k·g`, mean unchanged,
   `fwd_iat_std` recomputed exactly from sums, `flow_duration += k·g`. If `nf = 1` (no gap
   exists), `g = 1000 µs`. `fwd_header_length += k·fwd_seg_size_min`; `ack_flag_count += k`,
   `psh_flag_count += k`, `fwd_psh_flags += k`.
@@ -154,15 +156,19 @@ Everything listed in the identities is then recomputed from the new `nf, bf, SS,
 - `hold` (headline): every approximated feature keeps its original value, except for the
   ordering clamps below.
 - `stretch` (sensitivity): timing features that plausibly lengthen do so: `flow_iat_max += d`,
-  `bwd_iat_total += (nf−1)·d` when `nb > 1` with `bwd_iat_mean` recomputed, `bwd_iat_max += d`.
+  and, when `nb > 1` (a backward gap exists), `bwd_iat_total += (nf−1)·d` with `bwd_iat_mean`
+  recomputed and `bwd_iat_max += d`.
   Everything else in the class is held.
 
 **Ordering clamps (both variants).** Holding a feature must never create an impossible flow, so
-after the mapping: `flow_iat_max = max(flow_iat_max, new fwd_iat_max, new flow_iat_mean)`. The
+after the mapping: `flow_iat_max = max(flow_iat_max, new flow_iat_mean)`. The
 tests assert these inequalities on every output, alongside the equalities above:
 `min ≤ mean ≤ max` within each of the forward-length, all-packet-length, forward-IAT and
-flow-IAT groups; `fwd_iat_max ≤ flow_iat_max ≤ flow_duration`; `fwd_iat_total ≤ flow_duration`;
-all counts, sizes and durations ≥ 0. An output that fails any of them is a bug, not an evasion.
+flow-IAT groups; `flow_iat_max ≤ flow_duration`; `fwd_iat_max ≤ flow_duration`; `fwd_iat_total ≤ flow_duration`;
+all counts, sizes and durations ≥ 0. An output that fails any of them is a bug, not an evasion. (An earlier draft also required
+`fwd_iat_max ≤ flow_iat_max`. That is not a property of real flows: one forward gap usually spans
+several reply packets, and about half of the real attack rows have `fwd_iat_max > flow_iat_max`.
+It was removed during implementation.)
 
 If headline conclusions differ between the two variants, the report says so prominently. The
 ignored side effects (responder ACKs for extra packets, bulk and subflow changes, active/idle
