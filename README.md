@@ -159,6 +159,10 @@ have not yet been rebuilt as real packets and re-extracted. Actions are uniform 
 packets, so a packet-by-packet attacker could do better. CICIDS2017 is a 2017 lab network with
 scripted attacks. The full list is in [results/EVASION.md](results/EVASION.md#limits).
 
+## License
+
+Code: [MIT](LICENSE). The datasets are not included and remain under their providers' terms.
+
 ## Data credits
 
 - I. Sharafaldin, A. H. Lashkari and A. A. Ghorbani, "Toward Generating a New Intrusion Detection
